@@ -35,8 +35,9 @@
 #include "../src/lynx.h"
 #include "window.h"
 #include "ahi.h"
+#include "games.h"
 
-#define VERSION "0.2"
+#define VERSION "0.3"
 const char ver[] = "$VER: Lynx060 " VERSION " (24.12.2026)";
 unsigned long __stack = 65536;
 
@@ -61,7 +62,7 @@ void vid_map(const u8 *src, u8 *lo, u8 *hi, const u8 *maps);
 enum { D_AUTO, D_RTG, D_AGA, D_WINDOW, D_OVERLAY };
 enum { R_AUTO, R_NO, R_LEFT, R_RIGHT };
 static const UBYTE sizes[] = { 1, 2, 3, 4, 6, 8 };        /* of the window */
-static struct { int display, copper, ntsc, rotate, sound, size; char game[256]; } cfg = { D_AUTO, 1, 0, R_AUTO, 1, 1, "" };
+static struct { int display, copper, ntsc, rotate, sound, size; char game[400], drawer[256]; } cfg = { D_AUTO, 1, 0, R_AUTO, 1, 1, "" };
 
 static void set_size(int n)
 {
@@ -72,7 +73,7 @@ static void set_size(int n)
 
 static void load_prefs(void)
 {
-	BPTR f = Open((STRPTR)PREFS, MODE_OLDFILE); char l[300]; int n;
+	BPTR f = Open((STRPTR)PREFS, MODE_OLDFILE); char l[420]; int n;
 	if (!f) return;
 	while (FGets(f, (STRPTR)l, sizeof l - 1)) {
 		char *v = strchr(l, '='); if (!v) continue;
@@ -81,16 +82,17 @@ static void load_prefs(void)
 		else if (!strcmp(l, "NTSC")) cfg.ntsc = n & 1; else if (!strcmp(l, "ROTATE")) cfg.rotate = n & 3;
 		else if (!strcmp(l, "SOUND")) cfg.sound = n % 3; else if (!strcmp(l, "SCALE")) set_size(n);
 		else if (!strcmp(l, "GAME")) strncpy(cfg.game, v, sizeof cfg.game - 1);
+		else if (!strcmp(l, "DRAWER")) strncpy(cfg.drawer, v, sizeof cfg.drawer - 1);
 	}
 	Close(f);
 }
 
 static int save_prefs(void)
 {
-	BPTR f = Open((STRPTR)PREFS, MODE_NEWFILE); LONG a[7];
+	BPTR f = Open((STRPTR)PREFS, MODE_NEWFILE); LONG a[8];
 	if (!f) return 0;
-	a[0] = cfg.display; a[1] = cfg.copper; a[2] = cfg.ntsc; a[3] = cfg.rotate; a[4] = cfg.sound; a[5] = sizes[cfg.size]; a[6] = (LONG)cfg.game;
-	VFPrintf(f, (STRPTR)"DISPLAY=%ld\nCOPPER=%ld\nNTSC=%ld\nROTATE=%ld\nSOUND=%ld\nSCALE=%ld\nGAME=%s\n", a);
+	a[0] = cfg.display; a[1] = cfg.copper; a[2] = cfg.ntsc; a[3] = cfg.rotate; a[4] = cfg.sound; a[5] = sizes[cfg.size]; a[6] = (LONG)cfg.game; a[7] = (LONG)cfg.drawer;
+	VFPrintf(f, (STRPTR)"DISPLAY=%ld\nCOPPER=%ld\nNTSC=%ld\nROTATE=%ld\nSOUND=%ld\nSCALE=%ld\nGAME=%s\nDRAWER=%s\n", a);
 	Close(f); return 1;
 }
 
@@ -751,72 +753,93 @@ out:
 
 /* ---- window ------------------------------------------------------------------------- */
 
-static int ask_file(struct Window *w)
+static int ask_drawer(struct Window *w)
 {
-	struct FileRequester *r; int ok = 0; char dir[256];
+	struct FileRequester *r; int ok = 0;
 	if (!AslBase && !(AslBase = OpenLibrary((STRPTR)"asl.library", 37))) return 0;
-	strcpy(dir, cfg.game); *PathPart((STRPTR)dir) = 0;
-	if (!dir[0]) strcpy(dir, "PROGDIR:Games");
-	if ((r = AllocAslRequestTags(ASL_FileRequest, ASLFR_TitleText, (ULONG)"Choose a Lynx game", ASLFR_InitialDrawer, (ULONG)dir,
-			ASLFR_InitialFile, (ULONG)FilePart((STRPTR)cfg.game), ASLFR_DoPatterns, TRUE, ASLFR_InitialPattern, (ULONG)"#?.(lnx|lyx|o)",
-			ASLFR_Window, (ULONG)w, ASLFR_SleepWindow, TRUE, TAG_DONE))) {
-		if (AslRequest(r, NULL) && r->fr_File[0]) {
-			strncpy(cfg.game, (char *)r->fr_Drawer, sizeof cfg.game - 1); cfg.game[sizeof cfg.game - 1] = 0;
-			ok = AddPart((STRPTR)cfg.game, r->fr_File, sizeof cfg.game);
-		}
+	if ((r = AllocAslRequestTags(ASL_FileRequest, ASLFR_TitleText, (ULONG)"Where are your Lynx games?", ASLFR_InitialDrawer, (ULONG)cfg.drawer,
+			ASLFR_DrawersOnly, TRUE, ASLFR_Window, (ULONG)w, ASLFR_SleepWindow, TRUE, TAG_DONE))) {
+		if (AslRequest(r, NULL) && r->fr_Drawer[0]) { strncpy(cfg.drawer, (char *)r->fr_Drawer, sizeof cfg.drawer - 1); ok = 1; }
 		FreeAslRequest(r);
 	}
 	return ok;
 }
 
-enum { G_GAME = 1, G_ASK, G_DISPLAY, G_SIZE, G_COPPER, G_MODE, G_ROTATE, G_SOUND, G_PLAY, G_SAVE, G_QUIT };
+/* the first time: Games, next to the program */
+static void default_drawer(void)
+{
+	BPTR l;
+	if (cfg.drawer[0] || !(l = Lock((STRPTR)"PROGDIR:Games", ACCESS_READ))) return;
+	if (!NameFromLock(l, (STRPTR)cfg.drawer, sizeof cfg.drawer)) cfg.drawer[0] = 0;
+	UnLock(l);
+}
+
+enum { G_DRAWER = 1, G_ASK, G_LIST, G_COUNT, G_DISPLAY, G_SIZE, G_COPPER, G_MODE, G_ROTATE, G_SOUND, G_PLAY, G_SAVE, G_QUIT };
 
 #define NOAGA(d) ((d) != D_AUTO && (d) != D_AGA)
 
-/* returns 1 to play, 0 to leave */
+/* The window: the games of a drawer on the left, how to play them on the
+ * right. Returns 1 to play cfg.game, 0 to leave. */
 static int options(void)
 {
 	static const char *mode[] = { "PAL", "NTSC", 0 };
-	const char *disp[] = { "Automatic", "RTG (Picasso96)", "AGA", "Workbench window", "Window, scaled by the card", 0 };
+	static const char *disp[] = { "Automatic", "RTG (Picasso96)", "AGA", "Window", "Window (card scaled)", 0 };
 	static const char *snd[] = { "Off", "Paula", "AHI", 0 };
 	static const char *size[] = { "1x", "2x", "3x", "4x", "6x", "8x", 0 };
-	const char *rot[] = { "Automatic", "Never", "Left", "Right", 0 };
-	struct Screen *s = LockPubScreen(NULL); struct Window *w = 0; struct Gadget *list = 0, *g, *str, *gcop, *gmode, *gsize; APTR vi = 0;
-	struct NewGadget ng; int fw, fh, lw, bw, rh, x, y, res = -1, i, ww;
+	static const char *rot[] = { "Automatic", "Never", "Left", "Right", 0 };
+	static char scanned[256]; static char count[40];
+	struct Screen *s = LockPubScreen(NULL); struct Window *w = 0; struct Gadget *list = 0, *g, *str, *glist, *gcount, *gcop, *gmode, *gsize; APTR vi = 0;
+	struct NewGadget ng; int gap = s && s->Height < 256 ? 0 : 4, fw, fh, lw, bw, rh, x, y, top, bottom, left, res = -1, i, ww, lines, page, sel; ULONG secs = 0, mics = 0;
 	if (!s) return 0;
-	if (!GadToolsBase && !(GadToolsBase = OpenLibrary((STRPTR)"gadtools.library", 37))) goto out;
+	if (!GadToolsBase && !(GadToolsBase = OpenLibrary((STRPTR)"gadtools.library", 39))) goto out;
 	if (!(vi = GetVisualInfo(s, TAG_DONE)) || !(g = CreateContext(&list))) goto out;
+	default_drawer();
+	if (strcmp(scanned, cfg.drawer)) { games_scan(cfg.drawer); strcpy(scanned, cfg.drawer); }
+	if ((sel = games_find(cfg.game)) < 0 && ngames) sel = 0;
+#define COUNT() sprintf(count, ngames == 1 ? "%d game" : "%d games", ngames)
+	COUNT();
 	fw = s->RastPort.Font->tf_XSize; fh = s->RastPort.Font->tf_YSize; rh = fh + 6;
-	lw = 15 * fw; bw = 34 * fw; ww = lw + bw + 24;
-	x = s->WBorLeft + 8 + lw; y = s->WBorTop + fh + 1 + 8;
+	lw = 12 * fw; bw = 25 * fw; left = 34 * fw; ww = 8 + left + 8 + lw + bw + 8;
+	if (ww + s->WBorLeft + s->WBorRight > s->Width) { left -= ww + s->WBorLeft + s->WBorRight - s->Width; ww = 8 + left + 8 + lw + bw + 8; }
 	memset(&ng, 0, sizeof ng); ng.ng_VisualInfo = vi; ng.ng_TextAttr = s->Font; ng.ng_Height = rh; ng.ng_Flags = PLACETEXT_LEFT;
 #define ADD(kind, id, label, xx, wd, ...) (ng.ng_GadgetID = id, ng.ng_GadgetText = (STRPTR)(label), ng.ng_LeftEdge = (xx), ng.ng_TopEdge = y, ng.ng_Width = (wd), g = CreateGadget(kind, g, &ng, __VA_ARGS__, TAG_DONE))
-	str = ADD(STRING_KIND, G_GAME, "Game", x, bw - 5 * fw, GTST_String, (ULONG)cfg.game, GTST_MaxChars, 250);
-	ng.ng_Flags = PLACETEXT_IN; ADD(BUTTON_KIND, G_ASK, "...", x + bw - 4 * fw, 4 * fw, GT_Underscore, '_'); ng.ng_Flags = PLACETEXT_LEFT;
-	y += rh + 6;
-	ADD(CYCLE_KIND, G_DISPLAY, "Screen", x, bw, GTCY_Labels, (ULONG)disp, GTCY_Active, cfg.display); y += rh + 4;
-	gsize = ADD(CYCLE_KIND, G_SIZE, "Window size", x, bw, GTCY_Labels, (ULONG)size, GTCY_Active, cfg.size, GA_Disabled, cfg.display < D_WINDOW); y += rh + 4;
-	gmode = ADD(CYCLE_KIND, G_MODE, "AGA mode", x, bw, GTCY_Labels, (ULONG)mode, GTCY_Active, cfg.ntsc, GA_Disabled, NOAGA(cfg.display)); y += rh + 4;
-	ADD(CYCLE_KIND, G_ROTATE, "Turn screen", x, bw, GTCY_Labels, (ULONG)rot, GTCY_Active, cfg.rotate); y += rh + 6;
-	ADD(CYCLE_KIND, G_SOUND, "Sound", x, bw, GTCY_Labels, (ULONG)snd, GTCY_Active, cfg.sound); y += rh + 6;
-	gcop = ADD(CHECKBOX_KIND, G_COPPER, "AGA copper", x, 26, GTCB_Checked, cfg.copper, GTCB_Scaled, TRUE, GA_Disabled, NOAGA(cfg.display));
-	y += rh + 10;
-	ng.ng_Flags = PLACETEXT_IN; i = (ww - 16 - 16) / 3; x = s->WBorLeft + 8;
+	y = s->WBorTop + fh + 1 + 6; x = s->WBorLeft + 8;
+	str = ADD(STRING_KIND, G_DRAWER, "Drawer", x + 7 * fw + 4, ww - 16 - 7 * fw - 4 - 5 * fw, GTST_String, (ULONG)cfg.drawer, GTST_MaxChars, 250);
+	ng.ng_Flags = PLACETEXT_IN; ADD(BUTTON_KIND, G_ASK, "...", x + ww - 16 - 4 * fw, 4 * fw, GT_Underscore, '_'); ng.ng_Flags = PLACETEXT_LEFT;
+	y += rh + 2 + gap; top = y;
+	x += left + 8 + lw;
+	ADD(CYCLE_KIND, G_DISPLAY, "Screen", x, bw, GTCY_Labels, (ULONG)disp, GTCY_Active, cfg.display); y += rh + gap;
+	gsize = ADD(CYCLE_KIND, G_SIZE, "Window size", x, bw, GTCY_Labels, (ULONG)size, GTCY_Active, cfg.size, GA_Disabled, cfg.display < D_WINDOW); y += rh + gap;
+	gmode = ADD(CYCLE_KIND, G_MODE, "AGA mode", x, bw, GTCY_Labels, (ULONG)mode, GTCY_Active, cfg.ntsc, GA_Disabled, NOAGA(cfg.display)); y += rh + gap;
+	gcop = ADD(CHECKBOX_KIND, G_COPPER, "AGA copper", x, 26, GTCB_Checked, cfg.copper, GTCB_Scaled, TRUE, GA_Disabled, NOAGA(cfg.display)); y += rh + gap;
+	ADD(CYCLE_KIND, G_ROTATE, "Turn screen", x, bw, GTCY_Labels, (ULONG)rot, GTCY_Active, cfg.rotate); y += rh + gap;
+	ADD(CYCLE_KIND, G_SOUND, "Sound", x, bw, GTCY_Labels, (ULONG)snd, GTCY_Active, cfg.sound); y += rh + 2 * gap;
+	/* the list goes down to the buttons; longer if the screen is high */
+	bottom = y + rh;
+	if (s->Height >= 400 && bottom < top + 20 * (fh + 1) + 4) bottom = top + 20 * (fh + 1) + 4;
+	y = bottom - 2 * rh - 8;
+	gcount = 0;
+	if (y > ng.ng_TopEdge + rh) gcount = ADD(TEXT_KIND, G_COUNT, "Found", x, bw, GTTX_Text, (ULONG)count);
+	y = bottom - rh; ng.ng_Flags = PLACETEXT_IN; i = (lw + bw - 16) / 3; x -= lw;
 	ADD(BUTTON_KIND, G_PLAY, "_Play", x, i, GT_Underscore, '_');
 	ADD(BUTTON_KIND, G_SAVE, "_Save", x + i + 8, i, GT_Underscore, '_');
-	ADD(BUTTON_KIND, G_QUIT, "_Quit", x + 2 * i + 16, i, GT_Underscore, '_'); y += rh + 8;
+	ADD(BUTTON_KIND, G_QUIT, "_Quit", x + 2 * i + 16, i, GT_Underscore, '_');
+	y = top; ng.ng_Height = bottom - top; lines = (bottom - top - 4) / (fh + 1); page = lines > 2 ? lines - 1 : 1;
+	glist = ADD(LISTVIEW_KIND, G_LIST, NULL, s->WBorLeft + 8, left, GTLV_Labels, (ULONG)&games, GTLV_ShowSelected, NULL,
+		GTLV_Selected, sel < 0 ? ~0 : sel, GTLV_MakeVisible, sel < 0 ? 0 : sel, GTLV_ScrollWidth, 18);
 	if (!g) goto out;
-	w = OpenWindowTags(NULL, WA_PubScreen, (ULONG)s, WA_Title, (ULONG)"Lynx060 " VERSION " by Estrayk", WA_InnerWidth, ww, WA_InnerHeight, y - (s->WBorTop + fh + 1),
-		WA_Left, (s->Width - ww) / 2, WA_Top, (s->Height - y) / 3, WA_Gadgets, (ULONG)list, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE,
+	bottom += 8 - (s->WBorTop + fh + 1);
+	w = OpenWindowTags(NULL, WA_PubScreen, (ULONG)s, WA_Title, (ULONG)"Lynx060 " VERSION " by Estrayk", WA_InnerWidth, ww, WA_InnerHeight, bottom,
+		WA_Left, (s->Width - ww) / 2, WA_Top, (s->Height - bottom) / 3, WA_Gadgets, (ULONG)list, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE,
 		WA_Activate, TRUE, WA_SmartRefresh, TRUE, WA_AutoAdjust, TRUE,
-		WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_VANILLAKEY | IDCMP_REFRESHWINDOW | STRINGIDCMP | BUTTONIDCMP | CYCLEIDCMP | CHECKBOXIDCMP, TAG_DONE);
+		WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_REFRESHWINDOW | STRINGIDCMP | BUTTONIDCMP | CYCLEIDCMP | CHECKBOXIDCMP | LISTVIEWIDCMP, TAG_DONE);
 	if (!w) goto out;
 	GT_RefreshWindow(w, NULL);
 	while (res < 0) {
 		struct IntuiMessage *m;
 		if (Wait((1L << w->UserPort->mp_SigBit) | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) res = 0;
-		while ((m = GT_GetIMsg(w->UserPort))) {
-			ULONG cl = m->Class; int c = m->Code, id = 0;
+		while (res < 0 && (m = GT_GetIMsg(w->UserPort))) {
+			ULONG cl = m->Class, ms = m->Seconds, mm = m->Micros; int c = m->Code, q = m->Qualifier, id = 0, scan = 0, to = -1;
 			if (cl == IDCMP_GADGETUP) id = ((struct Gadget *)m->IAddress)->GadgetID;
 			GT_ReplyIMsg(m);
 			if (cl == IDCMP_CLOSEWINDOW) id = G_QUIT;
@@ -825,10 +848,19 @@ static int options(void)
 				c |= 32;
 				if (c == 'p' || c == 13 + 32) id = G_PLAY; else if (c == 's') id = G_SAVE; else if (c == 'q' || c == 27 + 32) id = G_QUIT;
 			}
-			if (!id) continue;
-			strncpy(cfg.game, (char *)((struct StringInfo *)str->SpecialInfo)->Buffer, sizeof cfg.game - 1);
+			if (cl == IDCMP_RAWKEY && (c == 0x4c || c == 0x4d) && ngames) {         /* up, down; with shift a page, with ctrl to the end */
+				int d = q & IEQUALIFIER_CONTROL ? ngames : q & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT) ? page : 1;
+				to = sel + (c == 0x4c ? -d : d);
+				if (to < 0) to = 0;
+				if (to >= ngames) to = ngames - 1;
+				if (to != sel) GT_SetGadgetAttrs(glist, w, NULL, GTLV_Selected, sel = to, GTLV_MakeVisible, to, TAG_DONE);
+			}
 			switch (id) {
-			case G_ASK: if (ask_file(w)) GT_SetGadgetAttrs(str, w, NULL, GTST_String, (ULONG)cfg.game, TAG_DONE); break;
+			case G_LIST:
+				if (c == sel && DoubleClick(secs, mics, ms, mm)) id = G_PLAY;
+				sel = c; secs = ms; mics = mm; break;
+			case G_DRAWER: strncpy(cfg.drawer, (char *)((struct StringInfo *)str->SpecialInfo)->Buffer, sizeof cfg.drawer - 1); scan = 1; break;
+			case G_ASK: scan = ask_drawer(w); break;
 			case G_DISPLAY: cfg.display = c;
 				GT_SetGadgetAttrs(gsize, w, NULL, GA_Disabled, c < D_WINDOW, TAG_DONE);
 				GT_SetGadgetAttrs(gmode, w, NULL, GA_Disabled, NOAGA(c), TAG_DONE);
@@ -838,10 +870,21 @@ static int options(void)
 			case G_ROTATE: cfg.rotate = c; break;
 			case G_COPPER: cfg.copper = (gcop->Flags & GFLG_SELECTED) != 0; break;
 			case G_SOUND: cfg.sound = c; break;
-			case G_SAVE: if (!save_prefs()) DisplayBeep(NULL); break;
-			case G_PLAY: if (cfg.game[0] || ask_file(w)) res = 1; break;
 			case G_QUIT: res = 0; break;
 			}
+			if (scan) {
+				SetWindowPointer(w, WA_BusyPointer, TRUE, TAG_DONE);
+				GT_SetGadgetAttrs(str, w, NULL, GTST_String, (ULONG)cfg.drawer, TAG_DONE);
+				GT_SetGadgetAttrs(glist, w, NULL, GTLV_Labels, ~0, TAG_DONE);
+				games_scan(cfg.drawer); strcpy(scanned, cfg.drawer); COUNT();
+				sel = ngames ? 0 : -1;
+				GT_SetGadgetAttrs(glist, w, NULL, GTLV_Labels, (ULONG)&games, GTLV_Selected, sel < 0 ? ~0 : 0, GTLV_Top, 0, TAG_DONE);
+				if (gcount) GT_SetGadgetAttrs(gcount, w, NULL, GTTX_Text, (ULONG)count, TAG_DONE);
+				SetWindowPointer(w, TAG_DONE);
+			}
+			if (games_at(sel)) strncpy(cfg.game, games_at(sel)->path, sizeof cfg.game - 1);
+			if (id == G_SAVE && !save_prefs()) DisplayBeep(NULL);
+			if (id == G_PLAY) { if (games_at(sel)) res = 1; else DisplayBeep(NULL); }
 		}
 	}
 out:
@@ -881,7 +924,7 @@ int main(int argc, char **argv)
 		if (w->sm_NumArgs > 1) { NameFromLock(w->sm_ArgList[1].wa_Lock, (STRPTR)path, sizeof path); AddPart((STRPTR)path, (STRPTR)w->sm_ArgList[1].wa_Name, sizeof path); direct = 1; }
 	}
 	if (direct) rc = run_game(path, arg[A_FRAMES] ? *(LONG *)arg[A_FRAMES] : 0);
-	else while (options()) run_game(cfg.game, 0);
+	else { games_free(); while (options()) run_game(cfg.game, 0); games_free(); }
 	if (GadToolsBase) CloseLibrary(GadToolsBase);
 	if (AslBase) CloseLibrary(AslBase);
 	if (LowLevelBase) CloseLibrary(LowLevelBase);

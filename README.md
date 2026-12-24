@@ -23,7 +23,11 @@ any game is included.
 
 ## Use
 
-Start it from its icon for the options window, or shift-click a game. From the
+Start it from its icon and choose a drawer: the window lists the games in it and
+in the drawers inside. Double click one, or choose it and press Return or Play.
+The cursor keys move through the list (Shift: a page, Ctrl: to the end), Save
+keeps the drawer, the game and the options. Shift-clicking a game starts it
+right away. From the
 Shell:
 
     Lynx060 [FILE] [BOOT rom] [AGA|RTG|WINDOW|OVERLAY] [SCALE n]
