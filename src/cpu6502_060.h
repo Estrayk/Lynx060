@@ -5,7 +5,9 @@
 struct cpu6502 {
 	int cycles;             /* cycles left; an I/O handler may change it */
 	unsigned char *mem;     /* 64K image, 256 byte aligned, 3 spare bytes after it */
-	unsigned char *attr;    /* MEM_MODE 2: 0 RAM, 1 ROM, 2 I/O, one byte per address */
+	unsigned char *attr;    /* MEM_MODE 2: 0 RAM, 1 ROM, 2 I/O, one byte per address;
+	                           MEM_MODE 1: (a number) distance from mem to the
+	                           image that code at $FE00-$FFFF is read from */
 	int (*read)(int addr);
 	void (*write)(int addr, int value);
 	int defer;              /* internal, 0 at reset */

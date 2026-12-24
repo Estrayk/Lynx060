@@ -8,7 +8,8 @@
 #include <stdlib.h>
 #include "lynx.h"
 
-struct lynx L;
+struct lynx L __attribute__((aligned(16)));
+int lynx_read_a(int a); void lynx_write_a(int a, int v); /* io_060.asm: the usual cases, the rest comes here */
 
 /* a 65C02 cycle takes 4.75 ticks on average (5, or 4 in page mode) */
 #define CYC2TICK(c) (((c) * 19) >> 2)
@@ -37,36 +38,35 @@ static __inline__ int trunning(struct timer *t)
 
 static int framepend;             /* timer 2 ended: a new frame begins */
 
-static void timers_sync(u32 t)
+/* Brings timer i up to time t, and the one that clocks it */
+static void timer_sync(int i, u32 t)
 {
-	static const u8 order[8] = { 0, 2, 4, 1, 3, 5, 7, 6 };
-	u32 borrow[8];
-	int k;
-	for (k = 0; k < 8; k++) {
-		int i = order[k]; struct timer *p = &L.tm[i]; u32 n, b;
-		borrow[i] = 0;
-		if (!(p->ctla & 8)) continue;
-		if ((p->ctla & 7) == 7) {
-			if (p->link == 255 || !(n = borrow[p->link])) continue;
-		} else {
-			int s = 4 + (p->ctla & 7);
-			n = (t - p->last) >> s;
-			if (!n) continue;
-			p->last += n << s;
-		}
-		if (!(p->ctla & 0x10) && p->done) continue;
-		if (n <= (u32)p->cur) { p->cur -= n; continue; }
-		n -= p->cur + 1; b = 1;
-		if (p->ctla & 0x10) {
-			u32 per = p->bk + 1;
-			if (n >= per) { u32 q = n / per; b += q; n -= q * per; }
-			p->cur = p->bk - n;
-		} else p->cur = 0;
-		p->done = 8;
-		borrow[i] = b;
-		if (i == 2) framepend = 1;
-		if ((p->ctla & 0x80) && i != 4) L.irqf |= 1 << i;
+	struct timer *p = &L.tm[i]; u32 n, b;
+	if (!(p->ctla & 8)) return;
+	if ((p->ctla & 7) == 7) {
+		struct timer *q;
+		if (p->link == 255) return;
+		q = &L.tm[p->link];
+		timer_sync(p->link, t);
+		if (!(n = q->carry)) return;
+		q->carry = 0;
+	} else {
+		int s = 4 + (p->ctla & 7);
+		if (!(n = (t - p->last) >> s)) return;
+		p->last += n << s;
 	}
+	if (!(p->ctla & 0x10) && p->done) return;
+	if (n <= (u32)p->cur) { p->cur -= n; return; }
+	n -= p->cur + 1; b = 1;
+	if (p->ctla & 0x10) {
+		u32 per = p->bk + 1;
+		if (n >= per) { u32 q = n / per; b += q; n -= q * per; }
+		p->cur = p->bk - n;
+	} else p->cur = 0;
+	p->done = 8;
+	p->carry += b;
+	if (i == 2) framepend = 1;
+	if ((p->ctla & 0x80) && i != 4) L.irqf |= 1 << i;
 }
 
 /* ticks from T until the next borrow of timer i, and its period */
@@ -114,9 +114,12 @@ static void uart_sync(u32 t)
 
 static void newframe(u32 t);
 
+/* everything that can interrupt */
 static void sync_all(u32 t)
 {
-	timers_sync(t);
+	int i;
+	timer_sync(2, t);
+	for (i = 0; i < 8; i++) if ((L.tm[i].ctla & 0x88) == 0x88) timer_sync(i, t);
 	uart_sync(t);
 	L.cpu.irq = L.irqf != 0;
 }
@@ -159,6 +162,7 @@ static void newframe(u32 t)
 	u32 per;
 	L.frame_done = 1; L.frames++;
 	L.frame_t = t;
+	{ int i; for (i = 0; i < 8; i++) timer_sync(i, t); } /* no counter falls too far behind */
 	tnext(0, t, &per); L.line_t = per < FAR_AWAY >> 8 ? per : TICKS_PER_SEC / 60 / 105;
 }
 
@@ -195,8 +199,13 @@ static void aud_period(void)
 static void aud_render(struct audch *c, s8 *d, int n, u32 step)
 {
 	s32 left = c->left; u32 per = c->period; s32 out = c->out;
-	if (!per) { memset(d, (u8)out, n); return; }
-	step >>= 16;
+	if (!per) {
+		u32 w = (u8)out * 0x01010101u;
+		while (((unsigned long)d & 3) && n) { *d++ = out; n--; }
+		for (; n >= 4; n -= 4, d += 4) *(u32 *)d = w;
+		while (n--) *d++ = out;
+		return;
+	}
 	while (n--) {
 		left -= step;
 		while (left <= 0) {
@@ -215,7 +224,7 @@ static void aud_render(struct audch *c, s8 *d, int n, u32 step)
 
 static void aud_sync(u32 t)
 {
-	int n, i; u32 st = L.aud_step >> 16;
+	int n, i; u32 st = L.aud_step;
 	if ((s32)(t - L.aud_t) < (s32)st) return;
 	n = (t - L.aud_t) / st;
 	L.aud_t += n * st;
@@ -293,28 +302,30 @@ static void cart_strobe(int s)
 
 /* ---- memory map ---------------------------------------------------------- */
 
+/* Many games plug the ROM in and out dozens of times per frame, just because
+ * the same register hides Suzy and Mikey. So it is never copied: it is always
+ * in a second image of the memory 64K above, where the 65C02 core goes for
+ * code at $FE00 or above while the ROM is in; reads come from L.rom. Only the
+ * vectors are really swapped. */
+static void vec_put(int in)
+{
+	u8 *r = L.ram + 0xfffa, *u = L.under + 2;
+	if (in) { *(u32 *)u = *(u32 *)r; *(u16 *)(u + 4) = *(u16 *)(r + 4); u = L.rom + 0x1fa; }
+	*(u16 *)r = *(u16 *)u; *(u32 *)(r + 2) = *(u32 *)(u + 2);
+}
+
 static void mapctl(u8 v)
 {
-	int rom = !(v & 4), vec = !(v & 8), i;
+	u8 rom = !(v & 4), vec = !(v & 8);
 	L.mapctl = v;
-	if (rom != L.romin) {
-		if (rom) { memcpy(L.under, L.ram + 0xfe00, 0x1f8); memcpy(L.ram + 0xfe00, L.rom, 0x1f8); }
-		else memcpy(L.ram + 0xfe00, L.under, 0x1f8);
-		L.romin = rom;
-	}
-	if (vec != L.vecin) {
-		for (i = 0x1fa; i < 0x200; i++)
-			if (vec) { L.under[i] = L.ram[0xfe00 + i]; L.ram[0xfe00 + i] = L.rom[i]; }
-			else L.ram[0xfe00 + i] = L.under[i];
-		L.vecin = vec;
-	}
+	if (rom != L.romin) { L.romin = rom; L.cpu.attr = rom ? (u8 *)0x10000 : 0; }
+	if (vec != L.vecin) { L.vecin = vec; vec_put(vec); }
 }
 
 /* Suzy and the display see RAM everywhere */
-static u8 mapsave;
-static void ram_view_(void) { mapsave = L.mapctl; if (L.romin || L.vecin) mapctl(L.mapctl | 0x0c); }
-static void cpu_view_(void) { if (L.mapctl != mapsave) mapctl(mapsave); }
-
+static u8 viewvec;
+static void ram_view_(void) { if ((viewvec = L.vecin)) vec_put(0); }
+static void cpu_view_(void) { if (viewvec) vec_put(1); }
 void lynx_ram_view(void) { ram_view_(); }
 void lynx_cpu_view(void) { cpu_view_(); }
 
@@ -394,8 +405,8 @@ static void cpu_sleep(void)
 	if (!(L.busen & 1)) return;
 	if (L.sprgo & 1) {
 		/* swap the ROM out only if Suzy is going to touch that part */
-		int v = (L.romin | L.vecin) && (L.sw[8 >> 1] > 0xfe00 - 80 * SCRH ||
-			(!(L.sprsys & 0x20) && L.sw[0xa >> 1] > 0xfe00 - 80 * SCRH) || L.sw[0x10 >> 1] >= 0xfd00);
+		int v = L.vecin && (L.sw[8 >> 1] > 0xfff8 - 80 * SCRH ||
+			(!(L.sprsys & 0x20) && L.sw[0xa >> 1] > 0xfff8 - 80 * SCRH) || L.sw[0x10 >> 1] >= 0xfd00);
 		if (v) ram_view_();
 		L.suzy_left = suzy_paint();
 		if (v) cpu_view_();
@@ -414,7 +425,7 @@ static int mikey_read(int a)
 {
 	if (a < 0x20) {
 		struct timer *p = &L.tm[a >> 2];
-		sync_all(now());
+		timer_sync(a >> 2, now());
 		switch (a & 3) {
 		case 0: return p->bk;
 		case 1: return p->ctla & 0x9f;
@@ -425,7 +436,7 @@ static int mikey_read(int a)
 	if (a <= 0x50) return aud_read(a - 0x20 + (a >= 0x40 ? 0x20 : 0));
 	if (a >= 0xa0 && a < 0xc0) return L.pal[a - 0xa0];
 	switch (a) {
-	case 0x80: case 0x81: sync_all(now()); return L.irqf;
+	case 0x80: case 0x81: return L.irqf; /* up to date: whatever sets it is an event */
 	case 0x84: case 0x85: return 0;
 	case 0x86: return 0x80;
 	case 0x88: return 1;
@@ -437,8 +448,8 @@ static int mikey_read(int a)
 		r |= (L.iodir & 8) ? ((L.iodat & 8) && !(line >= 1 && line <= 3) ? 8 : 0) : 0;
 		r |= (L.iodir & 16) ? L.iodat & 16 : 16;
 		return r; }
-	case 0x8c: sync_all(now()); return (L.tx_busy ? 0 : 0xa0) | (L.rx_ready ? 0x40 : 0) | L.rx_over;
-	case 0x8d: sync_all(now()); L.rx_ready = 0; return L.rxd;
+	case 0x8c: uart_sync(now()); L.cpu.irq = L.irqf != 0; return (L.tx_busy ? 0 : 0xa0) | (L.rx_ready ? 0x40 : 0) | L.rx_over;
+	case 0x8d: uart_sync(now()); L.rx_ready = 0; return L.rxd;
 	case 0x98: return 0xfd;
 	}
 	return 0xff;
@@ -449,12 +460,12 @@ static void mikey_write(int a, u8 v)
 	u32 t;
 	if (a < 0x20) {
 		struct timer *p = &L.tm[a >> 2];
-		t = now(); sync_all(t);
+		t = now(); timer_sync(a >> 2, t);
 		switch (a & 3) {
 		case 0: p->bk = v; break;
 		case 1:
 			if ((v & 0x40)) p->done = 0;
-			if ((v & 0x48) && (((p->ctla ^ v) & 7) || !(p->ctla & 8))) p->last = t;
+			if ((v & 0x48) && (((p->ctla ^ v) & 7) || !(p->ctla & 8))) { p->last = t; if (p->link != 255) { timer_sync(p->link, t); L.tm[p->link].carry = 0; } }
 			p->ctla = v & 0xbf;
 			break;
 		case 2: p->cur = v; break;
@@ -467,8 +478,8 @@ static void mikey_write(int a, u8 v)
 	if (a <= 0x50) { aud_write(a - 0x20 + (a >= 0x40 ? 0x20 : 0), v); return; }
 	if (a >= 0xa0 && a < 0xc0) { pal_write(a - 0xa0, a < 0xb0 ? v & 15 : v); return; }
 	switch (a) {
-	case 0x80: sync_all(now()); L.irqf &= ~v; uart_sync(now()); L.cpu.irq = L.irqf != 0; break;
-	case 0x81: sync_all(now()); L.irqf |= v; L.cpu.irq = L.irqf != 0; break;
+	case 0x80: L.irqf &= ~v; uart_sync(now()); L.cpu.irq = L.irqf != 0; break;
+	case 0x81: L.irqf |= v; L.cpu.irq = L.irqf != 0; break;
 	case 0x87: cart_strobe(v & 1); break;
 	case 0x8a: L.iodir = v; break;
 	case 0x8b: L.iodat = v; L.addrdata = (v >> 1) & 1; break;
@@ -488,24 +499,28 @@ static void mikey_write(int a, u8 v)
 
 /* ---- CPU side of the I/O pages -------------------------------------------- */
 
-static int io_read(int a)
+int io_read(int a)
 {
 	L.stat_io++;
 	if (a < 0xfd00) { if (!(L.mapctl & 1)) return suzy_read(a & 0xff); }
 	else if (a < 0xfe00) { if (!(L.mapctl & 2)) return mikey_read(a & 0xff); }
 	else if (a == 0xfff9) return L.mapctl;
+	else if (a < 0xfff8 && L.romin) return L.rom[a - 0xfe00];
 	return L.ram[a];
 }
 
-static void io_write(int a, int v)
+void io_write(int a, int v)
 {
 	L.stat_io++;
 	if (a < 0xfd00) { if (!(L.mapctl & 1)) { suzy_write(a & 0xff, v); return; } }
 	else if (a < 0xfe00) { if (!(L.mapctl & 2)) { mikey_write(a & 0xff, v); return; } }
 	else if (a == 0xfff9) { mapctl(v); return; }
-	else if (a < 0xfff8 ? L.romin : a >= 0xfffa && L.vecin) { L.under[a - 0xfe00] = v; return; }
+	else if (a >= 0xfffa && L.vecin) { L.under[a - 0xfff8] = v; return; }
 	L.ram[a] = v;
 }
+
+#define OFF(f, o) typedef char off_##f[offsetof(struct lynx, f) == o ? 1 : -1]
+OFF(ram, 84); OFF(irqf, 104); OFF(joy, 108); OFF(sprsys, 110); OFF(signA, 112); OFF(strobe, 118); OFF(suzy_left, 120); OFF(sw, 124); OFF(cart, 172); OFF(mask0, 180); OFF(shift0, 188); OFF(counter, 196);
 
 /* ---- main loop -------------------------------------------------------------- */
 
@@ -569,9 +584,15 @@ void lynx_reset(void)
 	L.shifter = L.strobe = L.addrdata = L.iodir = L.iodat = 0; L.counter = 0;
 	memset(L.ch, 0, sizeof L.ch); L.mstereo = 0; L.mpan = 0;
 	for (i = 0; i < 4; i++) L.atten[i] = 0xff;
-	mapctl(0);
 	memset(&L.cpu, 0, sizeof L.cpu);
-	L.cpu.mem = L.ram; L.cpu.read = io_read; L.cpu.write = io_write;
+	mapctl(0);
+	memcpy(L.ram + 0x1fe00, L.rom, 512);
+	L.cpu.mem = L.ram; 
+#if defined(SUZY_ASM) && !defined(IO_C)
+	L.cpu.read = lynx_read_a; L.cpu.write = lynx_write_a;
+#else
+	L.cpu.read = io_read; L.cpu.write = io_write;
+#endif
 	L.cpu.s = 0x1ff; L.cpu.p = 0x34; L.cpu.pc = L.rom[0x1fc] | (L.rom[0x1fd] << 8);
 	cpu6502_setp(&L.cpu);
 	find_event(0);
@@ -593,13 +614,13 @@ int lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsample
 	L.mask0 = p0 ? (256u << L.shift0) - 1 : 0; L.mask1 = p1 ? (256u << L.shift1) - 1 : 0;
 	L.cartsize = (L.mask0 ? L.mask0 + 1 : 0) + (L.mask1 ? L.mask1 + 1 : 0);
 	L.cart = malloc(L.cartsize + 4);
-	membase = malloc(65536 + 512 + 256);
+	membase = malloc(2 * 65536 + 512);
 	if (!L.cart || !membase) return 0;
 	memset(L.cart, 0xff, L.cartsize);
 	memcpy(L.cart, lnx, size < L.cartsize ? size : L.cartsize);
 	L.bank1 = L.cart + (L.mask0 ? L.mask0 + 1 : 0);
 	L.ram = (u8 *)(((unsigned long)membase + 255) & ~255ul);
-	L.aud_step = (TICKS_PER_SEC / rate) << 16; L.aud_max = maxsamples;
+	L.aud_step = TICKS_PER_SEC / rate; L.aud_max = maxsamples;
 	for (i = 0; i < 4; i++) if (!(L.aud_buf[i] = malloc(maxsamples + 4))) return 0;
 	lynx_reset();
 	return 1;

@@ -25,6 +25,7 @@ struct timer {
 	s32 cur;                /* counter */
 	u32 last;               /* time of the last clock counted */
 	u8 bk, ctla, done, link; /* link: timer whose borrow clocks this one, 255 none */
+	u32 carry;              /* borrows that the timer linked to this one has not seen */
 };
 
 struct audch {
@@ -39,22 +40,31 @@ struct audch {
 struct pallog { u8 line, reg, val, pad; };
 #define PALLOG 768
 
+/* The first part has fixed offsets: io_060.asm knows them (cpu comes first,
+ * so the pointer the 65C02 core works with is &L). */
 struct lynx {
-	struct cpu6502 cpu;
-	u8 *ram;                /* 64K, what the 65C02 executes */
-	u32 T;                  /* time in 16 MHz ticks */
-	u32 slice_t; s32 slice_c; /* start of the CPU slice */
-	u32 next_ev;
+	struct cpu6502 cpu;     /*   0 */
+	u8 *ram;                /*  84 64K, what the 65C02 executes */
+	u32 T;                  /*  88 time in 16 MHz ticks */
+	u32 slice_t; s32 slice_c; /* 92 start of the CPU slice */
+	u32 next_ev;            /* 100 */
+	u8 irqf;                /* 104 pending interrupts */
+	u8 mapctl, romin, vecin; /* 105 */
+	u8 joy, switches;       /* 108 */
+	u8 sprsys, sysflags;    /* 110 SPRSYS as written; its read bits 5-6 */
+	u8 signA, signC, sprinit, busen, sprgo, asleep; /* 112 */
+	u8 strobe, addrdata;    /* 118 cartridge */
+	s32 suzy_left;          /* 120 ticks Suzy still needs */
+	u16 sw[24];             /* 124 FC00-FC2F as words */
+	u8 *cart, *bank1;       /* 172 */
+	u32 mask0, mask1;       /* 180 */
+	s32 shift0, shift1;     /* 188 */
+	u16 counter; u8 shifter, serctl; /* 196 */
+	/* the rest is only for C */
+	u32 wake;
 	struct timer tm[8];
-	u8 irqf;                /* pending interrupts */
-	u8 mapctl, romin, vecin;
-	u8 under[512];          /* RAM below the ROM */
+	u8 under[8];            /* RAM below the ROM's vectors */
 	u8 rom[512];
-	/* sleep and Suzy */
-	u8 asleep, sprgo, busen, sprsys, sysflags; /* sysflags: SPRSYS read bits 5-6 */
-	u8 signA, signC, sprinit;
-	s32 suzy_left; u32 wake;
-	u16 sw[24];             /* FC00-FC2F as words */
 	u8 pens[16];
 	/* video */
 	u16 dispadr, dispcur; u8 dispctl, pbkup;
@@ -63,17 +73,12 @@ struct lynx {
 	struct pallog plog[PALLOG]; int nplog;
 	int frame_done; u32 frames;
 	/* UART */
-	u8 serctl, rxd, rx_ready, tx_busy, txd, rx_over; u32 tx_end;
-	/* cartridge */
-	u8 *cart; u32 cartsize; u32 mask0, mask1; int shift0, shift1; u8 *bank1;
-	u8 shifter, strobe, addrdata, iodir, iodat; u16 counter;
-	u8 rotation;
-	/* input */
-	u8 joy, switches;
+	u8 rxd, rx_ready, tx_busy, txd, rx_over; u32 tx_end;
+	u32 cartsize; u8 iodir, iodat, rotation;
 	/* audio */
 	struct audch ch[4]; u8 atten[4], mpan, mstereo;
 	u32 aud_t;              /* time up to which samples exist */
-	u32 aud_step, aud_frac; /* ticks per sample, 16.16 */
+	u32 aud_step;           /* ticks per sample */
 	s8 *aud_buf[4]; int aud_pos, aud_max;
 	u32 stat_events, stat_slices, stat_io, stat_sprites;
 };

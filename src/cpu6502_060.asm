@@ -64,7 +64,8 @@ PAGE_COST	equ	1
 ; struct cpu6502
 CYC	equ	0		; l  cycles left; I/O handlers may change it
 MEM	equ	4		; l  64K image
-ATTR	equ	8		; l  attribute map (MEM_MODE 2)
+ATTR	equ	8		; l  attribute map (MEM_MODE 2); MEM_MODE 1: distance to the
+				;    image that code at $FE00 or above is read from
 RDFN	equ	12		; l  int  read(int addr)
 WRFN	equ	16		; l  void write(int addr, int value)
 DEFER	equ	20		; l  internal: cycles set aside after CLI/PLP
@@ -197,6 +198,17 @@ WRCHK	macro				; label of the I/O or ROM path
 	ifeq	MEM_MODE-2
 	tst.b	(a4,d7.l)
 	bne.w	\1
+	endif
+	endm
+
+; MEM_MODE 1: code at $FE00 or above comes from another image of the memory,
+; ctx->attr bytes further on, so that the boot ROM can be there all the time
+ROMCHK	macro
+	ifeq	MEM_MODE-1
+	cmp.w	#$fe00,d7
+	bcs.s	rk\@
+	add.l	ATTR(a6),d7
+rk\@:
 	endif
 	endm
 
@@ -801,6 +813,7 @@ _cpu6502_run:
 	endif
 	moveq	#0,d7
 	move.w	RPC(a6),d7
+	ROMCHK
 	movem.l	FNZ(a6),d1-d5/a3
 	lea	(a5,d7.l),a2
 	moveq	#0,d0
@@ -1056,6 +1069,7 @@ INTR:
 	moveq	#0,d7
 	move.w	(a5,a1.l),d7
 	ror.w	#8,d7
+	ROMCHK
 	lea	(a5,d7.l),a2
 	moveq	#0,d7
 	subq.l	#7,d6
@@ -1766,6 +1780,7 @@ op_28:	move.l	RS(a6),d7		; PLP
 op_20:	move.w	(a2),d7			; JSR
 	move.l	a2,d0
 	ror.w	#8,d7
+	ROMCHK
 	sub.l	a5,d0
 	addq.l	#1,d0
 	move.l	RS(a6),a1
@@ -1791,6 +1806,7 @@ op_60:	move.l	RS(a6),a1		; RTS
 	bcs.s	rt2
 	move.w	1(a5,a1.l),d7
 rt1:	ror.w	#8,d7
+	ROMCHK
 	lea	1(a5,d7.l),a2
 	moveq	#0,d7
 	NEXT	6
@@ -1821,6 +1837,7 @@ op_40:	move.l	RS(a6),d7		; RTI
 	bsr.w	SETP
 	bsr.s	POPW
 	ror.w	#8,d7
+	ROMCHK
 	lea	(a5,d7.l),a2
 	subq.l	#6,d6
 	moveq	#0,d7
@@ -1836,6 +1853,7 @@ op_40:	move.l	RS(a6),d7		; RTI
 	cnop	0,4
 op_4c:	move.w	(a2),d7			; JMP abs
 	ror.w	#8,d7
+	ROMCHK
 	lea	(a5,d7.l),a2
 	moveq	#0,d7
 	NEXT	3
@@ -2523,6 +2541,7 @@ op_6c:	move.w	(a2),d7			; JMP (abs)
 	ror.w	#8,d7
 jpi:	move.w	(a5,d7.l),d7
 	ror.w	#8,d7
+	ROMCHK
 	lea	(a5,d7.l),a2
 	moveq	#0,d7
 	moveq	#0,d0
