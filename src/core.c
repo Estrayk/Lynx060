@@ -13,7 +13,7 @@ int lynx_read_a(int a); void lynx_write_a(int a, int v); /* io_060.asm: the usua
 
 /* a 65C02 cycle takes 4.75 ticks on average (5, or 4 in page mode) */
 #define CYC2TICK(c) (((c) * 19) >> 2)
-#define TICK2CYC(t) ((((u32)(t) << 2) + 18) / 19)
+#define TICK2CYC(t) ((((u32)(t) * 13797) >> 16) + 1)      /* t up to 300000; no division */
 #define FAR_AWAY 0x3fffffff
 #define UART_BITS 11
 
@@ -114,33 +114,43 @@ static void uart_sync(u32 t)
 
 static void newframe(u32 t);
 
-/* everything that can interrupt */
-static void sync_all(u32 t)
+/* When each timer that matters runs out: those with interrupts, and timer 2,
+ * which ends the frame. Only find_event() works all of them out; an event just
+ * moves on the ones that were due. */
+static u32 due[9];              /* 8: the UART */
+static u8 watch[8]; static int nwatch, noframe;
+
+static u32 due_at(int i, u32 t)
 {
-	int i;
-	timer_sync(2, t);
-	for (i = 0; i < 8; i++) if ((L.tm[i].ctla & 0x88) == 0x88) timer_sync(i, t);
-	uart_sync(t);
-	L.cpu.irq = L.irqf != 0;
+	u32 per, d = tnext(i, t, &per);
+	if (i == 2 && (noframe = d >= FAR_AWAY)) { /* timers 0 and 2 not both running: 60 Hz */
+		d = L.frame_t + TICKS_PER_SEC / 60 - t;
+		if ((s32)d < 0) d = 0;
+	}
+	return t + d;
+}
+
+static void set_next(u32 t)
+{
+	s32 best = FAR_AWAY; int k;
+	for (k = 0; k < nwatch; k++) { s32 d = due[watch[k]] - t; if (d < best) best = d; }
+	if (L.tx_busy) { s32 d = L.tx_end - t; if (d < best) best = d; }
+	L.next_ev = t + (best < 0 || framepend ? 0 : best);
 }
 
 /* Sets L.next_ev from the state at time t */
 static void find_event(u32 t)
 {
-	u32 best, per; int i;
-	best = tnext(2, t, &per);
-	if (best >= FAR_AWAY) {
-		/* display timers not set yet: 60 Hz */
-		best = L.frame_t + TICKS_PER_SEC / 60 - t;
-		if ((s32)best < 0) best = 0;
-	}
+	int i;
+	nwatch = 0;
 	for (i = 0; i < 8; i++)
-		if ((L.tm[i].ctla & 0x88) == 0x88 && i != 2 && i != 4) {
-			u32 f = tnext(i, t, &per);
-			if (f < best) best = f;
+		if (i == 2 || (i != 4 && (L.tm[i].ctla & 0x88) == 0x88)) {
+			watch[nwatch++] = i;
+			timer_sync(i, t);       /* tnext() needs the counters up to date */
+			due[i] = due_at(i, t);
 		}
-	if (L.tx_busy) { u32 f = L.tx_end - t; if ((s32)f < 0) f = 0; if (f < best) best = f; }
-	L.next_ev = t + best;
+	L.cpu.irq = L.irqf != 0;
+	set_next(t);
 }
 
 /* From an I/O handler: the schedule changed, the CPU slice may have to end sooner */
@@ -148,7 +158,7 @@ static void schedule(void)
 {
 	u32 t = now(); s32 c;
 	find_event(t);
-	c = L.next_ev - t; c = c <= 0 ? 0 : (s32)TICK2CYC(c);
+	c = L.next_ev - t; c = c <= 0 ? 0 : c > 5000 ? (s32)TICK2CYC(5000) : (s32)TICK2CYC(c);
 	L.slice_c += c - L.cpu.cycles;  /* keeps now() */
 	L.cpu.cycles = c;
 }
@@ -526,13 +536,21 @@ OFF(ram, 84); OFF(irqf, 104); OFF(joy, 108); OFF(sprsys, 110); OFF(signA, 112); 
 
 static void event(void)
 {
-	u32 t = L.T;
+	u32 t = L.T; int k;
 	L.stat_events++;
 	L.cpu.idled = 0;
-	sync_all(t);
-	if (!trunning(&L.tm[2]) && t - L.frame_t >= TICKS_PER_SEC / 60) framepend = 1;
+	for (k = 0; k < nwatch; k++) {
+		int i = watch[k];
+		if ((s32)(t - due[i]) < 0) continue;
+		timer_sync(i, t);
+		if (i == 2 && noframe) framepend = 1;
+		if (framepend) { framepend = 0; newframe(t); }
+		due[i] = due_at(i, t);
+	}
 	if (framepend) { framepend = 0; newframe(t); }
-	find_event(t);
+	if (L.tx_busy || (L.serctl & 0xc0)) uart_sync(t);
+	L.cpu.irq = L.irqf != 0;
+	set_next(t);
 }
 
 void lynx_frame(void)
