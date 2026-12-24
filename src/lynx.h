@@ -1,6 +1,7 @@
 /* lynx.h - Atari Lynx emulator for the 68060 */
 #ifndef LYNX_H
 #define LYNX_H
+#include <stddef.h>
 typedef unsigned char u8; typedef signed char s8;
 typedef unsigned short u16; typedef short s16;
 typedef unsigned int u32; typedef int s32;
@@ -86,6 +87,9 @@ void lynx_audio_sync(void);     /* samples up to now */
 
 
 
+void lynx_ram_view(void);       /* around reading the screen: hides ROM */
+void lynx_cpu_view(void);
+void suzy_set_pens(const u8 *p); /* 16 pens, one per byte */
 int  suzy_paint(void);          /* draws the SCB list, returns ticks */
 
 /* One sprite line on its way to the screen. The assembler knows the offsets. */

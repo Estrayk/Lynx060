@@ -16,6 +16,11 @@ struct lynx L;
 #define FAR_AWAY 0x3fffffff
 #define UART_BITS 11
 
+#ifdef BENCH
+int bench_suzy(void); unsigned long bench_tick(void); void bench_aud(unsigned long);
+#define suzy_paint bench_suzy
+#endif
+
 static u8 *membase;
 static void schedule(void);
 
@@ -216,7 +221,13 @@ static void aud_sync(u32 t)
 	L.aud_t += n * st;
 	if (n > L.aud_max - L.aud_pos) n = L.aud_max - L.aud_pos;
 	if (n <= 0) return;
+#ifdef BENCH
+	{ unsigned long a = bench_tick();
+#endif
 	for (i = 0; i < 4; i++) aud_render(&L.ch[i], L.aud_buf[i] + L.aud_pos, n, L.aud_step);
+#ifdef BENCH
+	bench_aud(a); }
+#endif
 	L.aud_pos += n;
 }
 void lynx_audio_sync(void) { aud_sync(L.T); }
@@ -301,8 +312,11 @@ static void mapctl(u8 v)
 
 /* Suzy and the display see RAM everywhere */
 static u8 mapsave;
-static void ram_view(void) { mapsave = L.mapctl; if (L.romin || L.vecin) mapctl(L.mapctl | 0x0c); }
-static void cpu_view(void) { if (L.mapctl != mapsave) mapctl(mapsave); }
+static void ram_view_(void) { mapsave = L.mapctl; if (L.romin || L.vecin) mapctl(L.mapctl | 0x0c); }
+static void cpu_view_(void) { if (L.mapctl != mapsave) mapctl(mapsave); }
+
+void lynx_ram_view(void) { ram_view_(); }
+void lynx_cpu_view(void) { cpu_view_(); }
 
 /* ---- Suzy registers -------------------------------------------------------- */
 
@@ -379,9 +393,12 @@ static void cpu_sleep(void)
 {
 	if (!(L.busen & 1)) return;
 	if (L.sprgo & 1) {
-		ram_view();
+		/* swap the ROM out only if Suzy is going to touch that part */
+		int v = (L.romin | L.vecin) && (L.sw[8 >> 1] > 0xfe00 - 80 * SCRH ||
+			(!(L.sprsys & 0x20) && L.sw[0xa >> 1] > 0xfe00 - 80 * SCRH) || L.sw[0x10 >> 1] >= 0xfd00);
+		if (v) ram_view_();
 		L.suzy_left = suzy_paint();
-		cpu_view();
+		if (v) cpu_view_();
 		L.sprgo &= ~1;
 	}
 	if (L.suzy_left > 0 && !L.irqf) {
@@ -496,6 +513,7 @@ static void event(void)
 {
 	u32 t = L.T;
 	L.stat_events++;
+	L.cpu.idled = 0;
 	sync_all(t);
 	if (!trunning(&L.tm[2]) && t - L.frame_t >= TICKS_PER_SEC / 60) framepend = 1;
 	if (framepend) { framepend = 0; newframe(t); }
@@ -525,6 +543,7 @@ void lynx_frame(void)
 		}
 		L.stat_slices++;
 		L.slice_t = L.T;
+		if (d > 5000) d = 5000;         /* waiting loops are looked for at the start of a slice */
 		L.slice_c = L.cpu.cycles = TICK2CYC(d);
 		cpu6502_run(&L.cpu);
 		L.T = now();
@@ -542,7 +561,7 @@ void lynx_reset(void)
 	for (i = 0; i < 8; i++) L.tm[i].link = tlink[i];
 	L.T = L.frame_t = L.aud_t = 0; L.line_t = TICKS_PER_SEC / 60 / 105;
 	L.irqf = 0; L.asleep = 0; L.suzy_left = 0; L.sprgo = L.busen = L.sprsys = L.sysflags = 0;
-	memset(L.sw, 0, sizeof L.sw); memset(L.pens, 0, 16);
+	memset(L.sw, 0, sizeof L.sw); memset(L.pens, 0, 16); suzy_set_pens(L.pens);
 	L.sw[0x28 >> 1] = 0x7f; L.sw[0x2a >> 1] = 0x7f;
 	L.dispadr = L.dispcur = 0; L.dispctl = 0;
 	memset(L.pal, 0, 32);

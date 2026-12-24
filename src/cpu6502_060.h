@@ -19,6 +19,9 @@ struct cpu6502 {
 	unsigned int nz;        /* internal */
 	unsigned int a, x, y;   /* 0-255: the upper bits must be zero */
 	unsigned int c, opt;    /* internal */
+	unsigned int idle[4];   /* internal, with IDLE_SKIP */
+	unsigned int idled;     /* not 0: waiting in a loop; clear it when what it waits for may have changed */
+	unsigned int idleskip;  /* cycles skipped so far */
 };
 
 /* Runs until cycles <= 0. The overshoot stays in cycles: add the next slice. */

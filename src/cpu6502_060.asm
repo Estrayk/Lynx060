@@ -14,7 +14,9 @@
 ;   UNSTABLE   constant of the unstable ANE and LXA opcodes ($ee is usual, 0 as Atari800)
 ;   ATARI800   1 = the core of the Atari800 emulator (with MEM_MODE 2): works on
 ;              its global variables and replaces CPU_GO_m68k()
-;   IDLE_SKIP  1 = fast-forward busy-wait loops (ATARI800 only)
+;   IDLE_SKIP  1 = fast-forward busy-wait loops (ATARI800 and MEM_MODE 1). In
+;              MEM_MODE 1 the caller clears ctx->idled whenever something that
+;              such a loop can see changes between two calls
 ;   RMW_DOUBLE 1 = NMOS I/O read-modify-write also writes the old value
 ;
 ; void cpu6502_run(struct cpu6502 *ctx);      (C calling convention, on stack)
@@ -79,12 +81,13 @@ RX	equ	47		; b  X, the same
 RY	equ	51		; b  Y, the same
 FC	equ	55		; b  internal: C flag
 OPT	equ	56		; l  internal: opcode table in use
-; 60 bytes; with ATARI800 also
+; with IDLE_SKIP also
 IDLE	equ	60		; l  start of the busy-wait loop we may be in, or 0
 IDLEBR	equ	64		; l  end of its branch
 IDLECD	equ	68		; l  cycles left when the branch was last taken
 IDLEDL	equ	72		; l  cycles between the last two times
 IDLED	equ	76		; l  cycles per round if we are waiting there, or 0
+IDLESK	equ	80		; l  cycles skipped so far (not with ATARI800)
 
 ; Register use between opcodes
 ;	d0	opcode, bits 8-31 zero
@@ -809,6 +812,9 @@ _cpu6502_run:
 	else
 	tst.w	IRQ(a6)
 	bne.s	RESUME
+	ifne	IDLE_SKIP
+	bra.w	GO
+	endif
 	move.b	(a2)+,d0
 	move.l	(a3,d0.l*4),a0
 	jmp	(a0)
@@ -946,7 +952,7 @@ _cpu6502_setp:
 	move.b	d5,FC(a6)
 	move.l	a3,OPT(a6)
 	clr.l	DEFER(a6)
-	ifne	ATARI800
+	ifne	IDLE_SKIP
 	clr.l	IDLED(a6)
 	endif
 	movem.l	(sp)+,d1/d5/a3/a6
@@ -1028,6 +1034,8 @@ OPBRK:
 INTR:
 	ifne	ATARI800
 	clr.b	_CPU_delayed_nmi
+	endif
+	ifne	IDLE_SKIP
 	clr.l	IDLED(a6)
 	endif
 	move.l	d0,a0
@@ -2189,6 +2197,9 @@ pk4:	moveq	#0,d7
 	moveq	#0,d0
 	bra.w	ev3
 
+	endif
+	endif
+
 	ifne	IDLE_SKIP
 ; Busy-wait loops such as  LDA #3 / CMP $335B / BEQ *-5  read only RAM or ROM
 ; and change nothing. Inside one CPU_GO() call only the 6502 changes memory,
@@ -2207,39 +2218,53 @@ IDLESCAN:
 is1:	moveq	#0,d0
 	move.b	(a1),d0
 	move.b	(a0,d0.l),d7
-	beq.s	isno
-	bmi.s	is2
+	beq.w	isno
+	bmi.w	is2
 	add.l	d7,a1
 	dbf	d1,is1
-	bra.s	isno
+	bra.w	isno
 is2:	move.b	1(a1),d7		; the branch
 	extb.l	d7
-	bpl.s	isno
+	bpl.w	isno
 	addq.l	#2,a1			; a1 = end of the branch
 	move.l	a1,d1
 	add.l	d7,d1			; d1 = its target
 	cmp.l	a2,d1
-	bhi.s	isno
+	bhi.w	isno
 	move.l	a2,-(sp)
 	move.l	d1,a2
 	subq.l	#2,a1
 is3:	cmp.l	a1,a2
-	bhs.s	is5
+	bhs.w	is5
 	moveq	#0,d7
 	moveq	#0,d0
 	move.b	(a2),d0
 	move.b	(a0,d0.l),d7
-	ble.s	is6
+	ble.w	is6
 	cmp.b	#3,d7
-	bne.s	is4
+	bne.w	is4
 	move.b	2(a2),d0		; absolute operand: not I/O
 	lsl.w	#8,d0
 	move.b	1(a2),d0
+	ifeq	MEM_MODE-2
 	cmp.b	#2,(a4,d0.l)
-	beq.s	is6
+	beq.w	is6
+	endif
+	ifeq	MEM_MODE-1		; the Lynx: joystick, switches, INTSET
+	cmp.l	#$fc00,d0
+	bcs.w	is4
+	cmp.l	#$fe00,d0
+	bcc.w	is4
+	cmp.l	#$fcb0,d0
+	beq.w	is4
+	cmp.l	#$fcb1,d0
+	beq.w	is4
+	cmp.l	#$fd81,d0
+	bne.w	is6
+	endif
 is4:	add.l	d7,a2
-	bra.s	is3
-is5:	bne.s	is6			; must end exactly at the branch
+	bra.w	is3
+is5:	bne.w	is6			; must end exactly at the branch
 	addq.l	#2,a1
 	move.l	d1,IDLE(a6)
 	move.l	a1,IDLEBR(a6)
@@ -2259,12 +2284,12 @@ IDLEHIT:
 	sub.l	d6,d7			; cycles of the last round
 	ble.w	idb
 	cmp.l	IDLEDL(a6),d7
-	beq.s	ih1
+	beq.w	ih1
 	move.l	d7,IDLEDL(a6)
 	bra.w	idb
 ih1:	move.l	d0,a0
 	move.l	d7,IDLED(a6)
-	bsr.s	IDLESKIP
+	bsr.w	IDLESKIP
 	move.l	d6,IDLECD(a6)
 	move.l	a0,d0
 	bra.w	idb
@@ -2272,14 +2297,22 @@ ih1:	move.l	d0,a0
 ; Take whole rounds of d7 cycles off d6, leaving 1 to d7
 IDLESKIP:
 	move.l	d6,d0
+	ifne	ATARI800
 	add.l	d6,_CPU_idle_cycles_skipped
+	else
+	add.l	d6,IDLESK(a6)
+	endif
 	subq.l	#1,d0
 	divu.w	d7,d0
 	clr.w	d0
 	swap	d0
 	addq.l	#1,d0
 	move.l	d0,d6
+	ifne	ATARI800
 	sub.l	d0,_CPU_idle_cycles_skipped
+	else
+	sub.l	d0,IDLESK(a6)
+	endif
 	rts
 
 ; The cycles ran out while waiting in a loop, with less than a round to go
@@ -2288,10 +2321,10 @@ IDLESKIP:
 IDLEAGAIN:
 	move.l	IDLED(a6),d7
 	cmp.l	IDLE(a6),a2
-	blo.s	ia1
+	blo.w	ia1
 	cmp.l	IDLEBR(a6),a2
-	bhs.s	ia1
-	bsr.s	IDLESKIP
+	bhs.w	ia1
+	bsr.w	IDLESKIP
 	clr.l	IDLECD(a6)
 	clr.l	IDLEDL(a6)
 	moveq	#0,d7
@@ -2319,6 +2352,9 @@ IDLELEN:
 	dc.b	2,0,0,0,2,0,0,0,0,0,0,0,3,0,0,0
 	dc.b	-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 	endif
+
+	ifeq	CPU_CMOS
+	ifne	ATARI800
 
 	section	data,data
 	cnop	0,4

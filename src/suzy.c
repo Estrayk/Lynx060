@@ -10,8 +10,10 @@
 
 #define GUARD 1024
 /* the visible 160 pixels start at chunky[GUARD] */
+#ifndef SUZY_ASM
 static union { u32 l[(GUARD * 2 + 160) / 4 + 4]; u8 b[1]; } chunk;
 #define LINE (chunk.b + GUARD)
+#endif
 
 /* ---- step 2, C version ------------------------------------------------- */
 #ifndef SUZY_ASM
@@ -117,29 +119,11 @@ static __inline__ u16 rw(const u8 *ram, u32 a) { return RB(a) | (RB(a + 1) << 8)
 /* quadrant order: down right, up right, up left, down left; bit 0 left, bit 1 up */
 static const u8 qseq[4][4] = { { 0, 2, 3, 1 }, { 1, 0, 2, 3 }, { 2, 3, 1, 0 }, { 3, 1, 0, 2 } };
 
-/* Clears the 8 pixel groups that [a,b) touches but does not fill */
-static __inline__ void edges(int a, int b)
-{
-	u8 *p = LINE; int e;
-	for (e = a & ~7; e < a; e++) p[e] = 0;
-	for (e = (b + 7) & ~7; b < e; b++) p[b] = 0;
-}
-
-static void fillnib(u8 *fb, int a, int b, u32 id)
-{
-	u8 *d = fb + (a >> 1); int n;
-	if (a >= b) return;
-	if (a & 1) { *d = (*d & 0xf0) | (id & 15); d++; a++; }
-	n = (b - a) >> 1;
-	while (n-- > 0) *d++ = id;
-	if ((b - a) & 1) *d = (*d & 0x0f) | (id & 0xf0);
-}
-
 /* Any start position: a line that begins more than GUARD pixels outside the
  * screen (sprites much larger than it) goes pixel by pixel. */
-static void far_line(struct sline *s, int bpp, int packed, int left, int skip)
+static void far_line(struct sline *s, int bpp, int packed, int left, int skip, u8 *line)
 {
-	u32 pos = 0, bits = (s->end - s->src) * 8, acc = s->acc; u8 *d = LINE + (left ? SCRW : 0);
+	u32 pos = 0, bits = (s->end - s->src) * 8, acc = s->acc; u8 *d = line + (left ? SCRW : 0);
 	s32 room = s->room - skip;
 #define GB(n) ({ u32 q_ = pos >> 3, v_ = (s->src[q_] << 16) | (s->src[q_ + 1] << 8) | s->src[q_ + 2]; pos += (n); (v_ >> (24 - (pos - (q_ << 3)))) & ((1 << (n)) - 1); })
 	int lit = !packed, cnt = packed ? 0 : 0x7fffffff, c = 0;
@@ -165,11 +149,52 @@ static void far_line(struct sline *s, int bpp, int packed, int left, int skip)
 	s->stop = d;
 }
 
+#ifdef SUZY_ASM
+/* The engine proper is in suzy_060.asm; this is only called for lines that
+ * start more than GUARD pixels outside the screen. */
+void suzy_far(struct sline *s, int fn, int left, int x, u8 *line, s32 *ab)
+{
+	int i;
+	for (i = 0; i < (SCRW + 8) / 4; i++) ((u32 *)line)[i] = 0;
+	s->room = left ? x + 1 : SCRW - x;
+	far_line(s, (fn & 3) + 1, fn & 4, left, left ? x - (SCRW - 1) : -x, line);
+	if (left) { ab[0] = s->stop - line; ab[1] = SCRW; } else { ab[0] = 0; ab[1] = s->stop - line; }
+}
+int suzy_run(u8 *ram, u16 *regs, int flags, int unused);
+void suzy_key(u32 k0, u32 k1);
+int suzy_paint(void) { return suzy_run(L.ram, L.sw, L.sprsys | (L.sprgo << 8), 0); }
+void suzy_set_pens(const u8 *p)
+{
+	u32 a = 0, b = 0; int i;
+	for (i = 0; i < 8; i++) { a = (a << 4) | p[i]; b = (b << 4) | p[i + 8]; }
+	suzy_key(a, b);
+}
+#else
+void suzy_set_pens(const u8 *p) { memcpy(L.pens, p, 16); }
+
+/* Clears the 8 pixel groups that [a,b) touches but does not fill */
+__attribute__((unused)) static __inline__ void edges(int a, int b)
+{
+	u8 *p = LINE; int e;
+	for (e = a & ~7; e < a; e++) p[e] = 0;
+	for (e = (b + 7) & ~7; b < e; b++) p[b] = 0;
+}
+
+__attribute__((unused)) static void fillnib(u8 *fb, int a, int b, u32 id)
+{
+	u8 *d = fb + (a >> 1); int n;
+	if (a >= b) return;
+	if (a & 1) { *d = (*d & 0xf0) | (id & 15); d++; a++; }
+	n = (b - a) >> 1;
+	while (n-- > 0) *d++ = id;
+	if ((b - a) & 1) *d = (*d & 0x0f) | (id & 0xf0);
+}
+
 static __inline__ void decode(struct sline *s, int fn, int left, int x)
 {
 	int skip = left ? x - (SCRW - 1) : -x;
-	if (skip > GUARD) far_line(s, (fn & 3) + 1, fn & 4, left, skip);
-	else suzy_lines[fn | (left ? 8 : 0) | (s->hsiz != 0x100 || s->acc ? 16 : 0)](s);
+	if (skip > GUARD) far_line(s, (fn & 3) + 1, fn & 4, left, skip, LINE);
+	else suzy_lines[fn | (left ? 8 : 0) | (s->hsiz != 0x100 || s->acc > 255 ? 16 : 0)](s);
 }
 
 /* returns ticks used by this sprite */
@@ -320,3 +345,4 @@ int suzy_paint(void)
 	L.stat_sprites += n;
 	return cost;
 }
+#endif
