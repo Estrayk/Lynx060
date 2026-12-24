@@ -98,6 +98,7 @@ void ww_colours(const u16 *c)
 
 /* ---- window ------------------------------------------------------------------ */
 
+static int lastw, lasth;                /* inside of the overlay window */
 static int open_overlay(ULONG idcmp, const char *title)
 {
 	static const UBYTE fmt[] = { RGBFB_R5G6B5PC, RGBFB_R5G5B5PC, RGBFB_R5G6B5, RGBFB_R5G5B5, RGBFB_B5G6R5PC, RGBFB_B5G5R5PC };
@@ -109,9 +110,16 @@ static int open_overlay(ULONG idcmp, const char *title)
 			WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE, WA_SizeGadget, TRUE, WA_SizeBBottom, TRUE, WA_Activate, TRUE,
 			WA_SimpleRefresh, TRUE, WA_IDCMP, idcmp, TAG_DONE);
 		if (!win) continue;
+		lastw = w * scale; lasth = h * scale;
 		bm = 0;
 		p96PIP_GetTags(win, P96PIP_SourceBitMap, (ULONG)&bm, TAG_DONE);
-		if (bm) { format = fmt[i]; mode = M_OVERLAY; return 1; }
+		if (bm) {
+			/* it may open as big as the picture, whatever we ask for */
+			int ww = w * scale + win->BorderLeft + win->BorderRight, wh = h * scale + win->BorderTop + win->BorderBottom;
+			if (ww > scr->Width || wh > scr->Height) { scale--; ww -= w; wh -= h; lastw -= w; lasth -= h; }
+			if (win->Width != ww || win->Height != wh) ChangeWindowBox(win, (scr->Width - ww) / 2, (scr->Height - wh) / 2, ww, wh);
+			format = fmt[i]; mode = M_OVERLAY; return 1;
+		}
 		p96PIP_Close(win); win = 0;
 	}
 	return 0;
@@ -217,11 +225,39 @@ static void put(int y0, int y1, int x0, int x1)
 	else WriteChunkyPixels(win->RPort, win->BorderLeft, win->BorderTop + y0, win->BorderLeft + w * scale - 1, win->BorderTop + y1 - 1, chunky + y0 * pitch, pitch);
 }
 
+/* The player changed the size of the overlay window: keep the shape of the
+ * picture. The side that moved more decides. Intuition takes its time to do
+ * these things, so wait until the window has been still for some frames. */
+static void keep_shape(void)
+{
+	static int seenw, seenh, still; int bx, by, iw, ih, dw, dh, mw, mh, x, y;
+	if (win->Width != seenw || win->Height != seenh) { seenw = win->Width; seenh = win->Height; still = 0; return; }
+	if (still > 8 || ++still != 8) return;
+	bx = win->BorderLeft + win->BorderRight; by = win->BorderTop + win->BorderBottom;
+	iw = win->Width - bx; ih = win->Height - by;
+	dw = iw - lastw; dh = ih - lasth;
+	if (dw < 0) dw = -dw;
+	if (dh < 0) dh = -dh;
+	if (!dw && !dh) return;
+	if (dw * h >= dh * w) ih = (iw * h + w / 2) / w; else iw = (ih * w + h / 2) / h;
+	mw = scr->Width - bx; mh = scr->Height - by;
+	if (iw > mw) { iw = mw; ih = iw * h / w; }
+	if (ih > mh) { ih = mh; iw = ih * w / h; }
+	if (iw < w || ih < h) { iw = w; ih = h; }
+	lastw = iw; lasth = ih;
+	iw += bx; ih += by;
+	if (iw == win->Width && ih == win->Height) return;
+	x = win->LeftEdge; y = win->TopEdge;
+	if (x + iw > scr->Width) x = scr->Width - iw;
+	if (y + ih > scr->Height) y = scr->Height - ih;
+	ChangeWindowBox(win, x, y, iw, ih);
+}
+
 void ww_end(void)
 {
 	int y, k, top = -1, x0 = 999, x1 = 0, last = 0;
 	if (lock) { p96UnlockBitMap(bm, lock); lock = 0; }
-	if (mode == M_OVERLAY) return;
+	if (mode == M_OVERLAY) { keep_shape(); return; }
 	for (y = 0; y < h; y++) {
 		int a = dirty[y].x0, b = dirty[y].x1, r = y * scale;
 		if (!b) continue;

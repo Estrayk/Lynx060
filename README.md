@@ -9,7 +9,7 @@ An Atari Lynx emulator for the Amiga, written for the 68060.
 * Graphics cards (P96) and AGA. Only what changed is sent to the screen.
 * A window on the Workbench too, on screens of any depth (8, 15, 16, 24 or 32
   bits, or bitplanes), from 1x to 8x. If the card can scale by itself (P96
-  PIP), the window can have any size at almost no cost.
+  PIP), the window can have any size at almost no cost, and keeps its shape.
 * Sound: each of the four Lynx channels has its own Paula channel; or AHI, 16 bit
   stereo.
 * Palette changes down the screen, on graphics cards and on AGA (8 bitplanes).
