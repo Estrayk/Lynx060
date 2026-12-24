@@ -20,8 +20,8 @@ Features
 
 - 65C02 core, sprite engine, maths and collisions in 68060 assembly.
 - RTG (P96) and AGA full screen, and a window on the Workbench.
-- The window works on screens of 8, 15, 16, 24 and 32 bits and on
-  AGA Workbenches, from 1x to 8x.
+- The window works on an RTG Workbench of 8, 15, 16, 24 or 32 bits and
+  on an AGA Workbench, from 1x to 8x.
 - If the graphics card can do it, it scales the window by itself: any
   size at almost no cost, always with the right shape.
 - Colour changes down the screen, on RTG and on AGA.
