@@ -117,7 +117,7 @@ const linefn suzy_lines[32] = { R(0,0,0), R(1,0,0), R(0,1,0), R(1,1,0), R(0,0,1)
 static __inline__ u16 rw(const u8 *ram, u32 a) { return RB(a) | (RB(a + 1) << 8); }
 
 /* quadrant order: down right, up right, up left, down left; bit 0 left, bit 1 up */
-static const u8 qseq[4][4] = { { 0, 2, 3, 1 }, { 1, 0, 2, 3 }, { 2, 3, 1, 0 }, { 3, 1, 0, 2 } };
+__attribute__((unused)) static const u8 qseq[4][4] = { { 0, 2, 3, 1 }, { 1, 0, 2, 3 }, { 2, 3, 1, 0 }, { 3, 1, 0, 2 } };
 
 /* Any start position: a line that begins more than GUARD pixels outside the
  * screen (sprites much larger than it) goes pixel by pixel. */

@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include "lynx.h"
 
-struct lynx L __attribute__((aligned(16)));
+struct lynx L __attribute__((aligned(8)));
 int lynx_read_a(int a); void lynx_write_a(int a, int v); /* io_060.asm: the usual cases, the rest comes here */
 
 /* a 65C02 cycle takes 4.75 ticks on average (5, or 4 in page mode) */
