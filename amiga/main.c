@@ -61,7 +61,7 @@ void vid_map(const u8 *src, u8 *lo, u8 *hi, const u8 *maps);
 enum { D_AUTO, D_RTG, D_AGA, D_WINDOW, D_OVERLAY };
 enum { R_AUTO, R_NO, R_LEFT, R_RIGHT };
 static const UBYTE sizes[] = { 1, 2, 3, 4, 6, 8 };        /* of the window */
-static struct { int display, copper, ntsc, rotate, sound, size; char game[256]; } cfg = { D_AUTO, 0, 0, R_AUTO, 1, 1, "" };
+static struct { int display, copper, ntsc, rotate, sound, size; char game[256]; } cfg = { D_AUTO, 1, 0, R_AUTO, 1, 1, "" };
 
 static void set_size(int n)
 {
@@ -94,8 +94,8 @@ static int save_prefs(void)
 	Close(f); return 1;
 }
 
-enum { A_FILE, A_BOOT, A_AGA, A_RTG, A_WINDOW, A_OVERLAY, A_SCALE, A_PAL, A_NTSC, A_COPPER, A_NOSOUND, A_PAULA, A_AHI, A_ROTATE, A_FRAMES, A_FAST, A_COUNT };
-#define TEMPLATE "FILE,BOOT/K,AGA/S,RTG/S,WINDOW/S,OVERLAY/S,SCALE/K/N,PAL/S,NTSC/S,COPPER/S,NOSOUND/S,PAULA/S,AHI/S,ROTATE/K,FRAMES/K/N,FAST/S"
+enum { A_FILE, A_BOOT, A_AGA, A_RTG, A_WINDOW, A_OVERLAY, A_SCALE, A_PAL, A_NTSC, A_COPPER, A_NOCOPPER, A_NOSOUND, A_PAULA, A_AHI, A_ROTATE, A_FRAMES, A_FAST, A_COUNT };
+#define TEMPLATE "FILE,BOOT/K,AGA/S,RTG/S,WINDOW/S,OVERLAY/S,SCALE/K/N,PAL/S,NTSC/S,COPPER/S,NOCOPPER/S,NOSOUND/S,PAULA/S,AHI/S,ROTATE/K,FRAMES/K/N,FAST/S"
 static LONG arg[A_COUNT];
 
 static struct timerequest treq;
@@ -870,6 +870,7 @@ int main(int argc, char **argv)
 	if (arg[A_PAL]) cfg.ntsc = 0;
 	if (arg[A_NTSC]) cfg.ntsc = 1;
 	if (arg[A_COPPER]) cfg.copper = 1;
+	if (arg[A_NOCOPPER]) cfg.copper = 0;
 	if (arg[A_NOSOUND]) cfg.sound = S_OFF;
 	if (arg[A_PAULA]) cfg.sound = S_PAULA;
 	if (arg[A_AHI]) cfg.sound = S_AHI;

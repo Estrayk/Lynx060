@@ -27,11 +27,11 @@ Start it from its icon for the options window, or shift-click a game. From the
 Shell:
 
     Lynx060 [FILE] [BOOT rom] [AGA|RTG|WINDOW|OVERLAY] [SCALE n]
-            [PAL|NTSC] [COPPER] [NOSOUND|PAULA|AHI]
+            [PAL|NTSC] [NOCOPPER] [NOSOUND|PAULA|AHI]
             [ROTATE auto|none|left|right] [FRAMES n] [FAST]
 
-`COPPER` (AGA) repeats each line with the bitplane modulos, which halves the
-writes to chip memory. Esc leaves the game.
+On AGA the copper repeats each line with the bitplane modulos, which halves the
+writes to chip memory; `NOCOPPER` writes every line instead. Esc leaves the game.
 
 `WINDOW` opens a window on the default public screen, `OVERLAY` one that the
 graphics card scales; `SCALE` is 1, 2, 3, 4, 6 or 8, less if it does not fit.
