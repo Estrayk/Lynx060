@@ -1,6 +1,6 @@
 /* main.c - Lynx060, Atari Lynx emulator for AmigaOS 3 and the 68060.
  *
- * Everything goes through the system: screens by Intuition and Picasso96,
+ * Everything goes through the system: screens by Intuition and P96,
  * sound by audio.device, joystick by lowlevel.library. No MMU, no FPU, no
  * hardware registers, no interrupts taken over.
  */
@@ -24,6 +24,7 @@
 #include <workbench/startup.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
+#include <dos/dosextens.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 #include <proto/gadtools.h>
@@ -699,9 +700,40 @@ static int rotation(const UBYTE *g, ULONG n)
 	return 0;
 }
 
+/* The EEPROM of the cartridge, in a file with the name of the game and .sav;
+ * next to the game, or to the program if that disk can't be written to. */
+static char savename[2][420]; static int savefailed;
+
+static void load_eeprom(const char *path)
+{
+	static char base[400]; int i, n; BPTR f;
+	savefailed = 0;
+	if (!L.ee.type) return;
+	strncpy(base, path, sizeof base - 1); n = strlen(base);
+	if (n > 4 && base[n - 4] == '.') base[n - 4] = 0;
+	sprintf(savename[0], "%s.sav", base);
+	sprintf(savename[1], "PROGDIR:%s.sav", (char *)FilePart((STRPTR)base));
+	for (i = 0; i < 2; i++) if ((f = Open((STRPTR)savename[i], MODE_OLDFILE))) { Read(f, L.ee.data, L.ee.size); Close(f); break; }
+	L.ee.changed = 0;
+}
+
+static int save_eeprom(void)
+{
+	struct Process *me = (struct Process *)FindTask(NULL); APTR w = me->pr_WindowPtr; int i, ok = 0; BPTR f;
+	L.ee.changed = 0;
+	me->pr_WindowPtr = (APTR)-1;            /* no requesters over the game */
+	for (i = 0; i < 2 && !ok; i++) if ((f = Open((STRPTR)savename[i], MODE_NEWFILE))) {
+		ok = Write(f, L.ee.data, L.ee.size) == (LONG)L.ee.size;
+		Close(f);
+	}
+	me->pr_WindowPtr = w;
+	if (!ok) savefailed = 1;
+	return ok;
+}
+
 static int run_game(const char *path, ULONG limit)
 {
-	UBYTE *rom, *game = 0; ULONG a = 0, b = 0, n = 0, t0, t, busyt = 0; int rc = 20, skip = 0;
+	UBYTE *rom, *game = 0; ULONG a = 0, b = 0, n = 0, t0, t, busyt = 0; int rc = 20, skip = 0, tosave = 0;
 	quit = paused = speed = 0; keys = 0; drawn = lines = underruns = 0;
 	rom = load(arg[A_BOOT] ? (char *)arg[A_BOOT] : "PROGDIR:lynxboot.img", &a);
 	if (!rom || a != 512) { fail("I need the Lynx boot ROM: lynxboot.img, 512 bytes,\nnext to the program."); goto out; }
@@ -709,7 +741,7 @@ static int run_game(const char *path, ULONG limit)
 	clockrate = (GfxBase->DisplayFlags & PAL) ? 3546895 : 3579545;
 	if (!lynx_init(rom, game, b, cfg.sound == S_AHI ? AHIRATE : clockrate / PERIOD, 4096)) { fail("Not a Lynx game, or no memory."); goto out; }
 	L.aud_step = cfg.sound == S_AHI ? TICKS_PER_SEC / AHIRATE : (u32)((TICKS_PER_SEC / 100) * PERIOD / (clockrate / 100));
-	upright = rotation(game, b); playing = path;
+	upright = rotation(game, b); playing = path; load_eeprom(path);
 	free(game); game = 0;
 	if (cfg.sound && !open_audio()) {       /* the show goes on */
 		close_audio();
@@ -729,6 +761,8 @@ static int run_game(const char *path, ULONG limit)
 		if (audio && !arg[A_FAST] && queued() < (audio == S_AHI ? 4 : 2) && skip < 4 && n > 60) skip++;
 		else { skip = 0; show(); }
 		busyt += tick() - x;
+		if (L.ee.changed) { L.ee.changed = 0; tosave = 60; }            /* a second after the last change */
+		else if (tosave && !--tosave) save_eeprom();
 		if (audio && !speed && !arg[A_FAST]) { if (audio == S_AHI) play_ahi(); else play(); }
 		else if (!audio && !speed && !arg[A_FAST]) {
 			static ULONG due, last; ULONG now_ = tick(), step = ((ULONG)L.T - last) / 16 * (efreq / 100) / (TICKS_PER_SEC / 1600);  /* time of the Lynx */
@@ -743,8 +777,10 @@ static int run_game(const char *path, ULONG limit)
 	t = tick() - t0;
 	if (limit) printf("%lu frames, %lu ms (Lynx %lu ms), busy %lu%%, %lu drawn, %lu lines, %lu late, %s%s%s\n", n, t / (efreq / 1000), (ULONG)(L.T / 16000), busyt / (t / 100), drawn, lines, underruns, windowed ? ww_info() : rtg ? "RTG" : "AGA", copper ? " copper" : "", upright ? " upright" : "");
 out:
+	if (tosave) save_eeprom();
 	close_audio();
 	close_display();
+	if (savefailed) fail("I couldn't save the EEPROM of the cartridge.");
 	if (L.ram) { lynx_exit(); memset(&L, 0, sizeof L); }
 	if (rom) free(rom);
 	if (game) free(game);
@@ -783,7 +819,7 @@ enum { G_DRAWER = 1, G_ASK, G_LIST, G_COUNT, G_DISPLAY, G_SIZE, G_COPPER, G_MODE
 static int options(void)
 {
 	static const char *mode[] = { "PAL", "NTSC", 0 };
-	static const char *disp[] = { "Automatic", "RTG (Picasso96)", "AGA", "Window", "Window (card scaled)", 0 };
+	static const char *disp[] = { "Automatic", "RTG (P96)", "AGA", "Window", "Window (card scaled)", 0 };
 	static const char *snd[] = { "Off", "Paula", "AHI", 0 };
 	static const char *size[] = { "1x", "2x", "3x", "4x", "6x", "8x", 0 };
 	static const char *rot[] = { "Automatic", "Never", "Left", "Right", 0 };

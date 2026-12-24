@@ -3,7 +3,7 @@
  * Works on a public screen of any depth: 8, 15, 16, 24 or 32 bits on a
  * graphics card, or bitplanes. Three ways:
  *
- * - overlay: the card itself scales a picture of 160 x 102 (Picasso96 PIP).
+ * - overlay: the card itself scales a picture of 160 x 102 (P96 PIP).
  * - card: each line that changed is written once, in the format of the
  *   screen, to a bitmap in the memory of the card. The card repeats it
  *   downwards and copies the result to the window. The bus is slow and the

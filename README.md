@@ -4,20 +4,22 @@ An Atari Lynx emulator for the Amiga, written for the 68060.
 
 * The 65C02, Suzy (sprites, maths, collisions), the frequent I/O and the screen
   conversions are 68060 assembler; the rest is C.
-* No MMU, no FPU. Everything goes through the system: Intuition, Picasso96,
+* No MMU, no FPU. Everything goes through the system: Intuition, P96,
   audio.device, lowlevel.library.
-* Graphics cards (Picasso96) and AGA. Only what changed is sent to the screen.
+* Graphics cards (P96) and AGA. Only what changed is sent to the screen.
 * A window on the Workbench too, on screens of any depth (8, 15, 16, 24 or 32
-  bits, or bitplanes), from 1x to 8x. If the card can scale by itself (Picasso96
+  bits, or bitplanes), from 1x to 8x. If the card can scale by itself (P96
   PIP), the window can have any size at almost no cost.
 * Sound: each of the four Lynx channels has its own Paula channel; or AHI, 16 bit
   stereo.
 * Palette changes down the screen, on graphics cards and on AGA (8 bitplanes).
+* The EEPROM of the cartridges that have one (93C46 to 93C86), kept in a `.sav`
+  file next to the game.
 * Games played with the console upright are turned, and so is the joystick.
 
 ## Needs
 
-68060, AmigaOS 3.0 or better, AGA or a Picasso96 graphics card, and the 512 byte
+68060, AmigaOS 3.0 or better, AGA or a P96 graphics card, and the 512 byte
 boot ROM of the Lynx as `lynxboot.img` next to the program. Neither the ROM nor
 any game is included.
 
@@ -48,7 +50,7 @@ zero).
 
 ## Not there yet
 
-Cartridge EEPROM and ComLynx.
+ComLynx.
 
 ## Building
 

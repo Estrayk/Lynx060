@@ -80,6 +80,12 @@ struct lynx {
 	u32 aud_t;              /* time up to which samples exist */
 	u32 aud_step;           /* ticks per sample */
 	s8 *aud_buf[4]; int aud_pos, aud_max;
+	struct eeprom {         /* of the cartridge, 93C46 to 93C86 */
+		u8 type;        /* bits 0-2: 1-5, 0 none; bit 7: bytes instead of words */
+		u8 wen, out, changed, state;
+		s32 bits; u32 in, addr, size; /* size in bytes */
+		u8 data[2048];  /* words with the low byte first */
+	} ee; int (*ee_read)(int);
 	u32 stat_events, stat_slices, stat_io, stat_sprites;
 };
 extern struct lynx L;
@@ -87,6 +93,9 @@ extern struct lynx L;
 int  lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsamples);
 void lynx_exit(void);
 void lynx_reset(void);
+void eeprom_init(int type);     /* the byte of the .lnx header */
+void eeprom_reset(void);
+void eeprom_counter(int old, int now); /* the address counter of the cartridge */
 void lynx_frame(void);          /* runs until the end of a Lynx frame */
 void lynx_audio_sync(void);     /* samples up to now */
 

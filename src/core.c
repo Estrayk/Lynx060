@@ -303,9 +303,27 @@ static int cart_read(int bank)
 	return v;
 }
 
+/* Cartridges with an EEPROM: A1 and A7 of the counter are its clock and chip
+ * select. The others keep the faster way. */
+static int read_ee(int a)
+{
+	int c = L.counter, v = L.ee_read(a);
+	if (c != L.counter) eeprom_counter(c, L.counter);
+	return v;
+}
+
+/* a write moves the counter too, if nothing else */
+static void cart_write(void)
+{
+	int c = L.counter;
+	if (!L.strobe) L.counter = (c + 1) & 0x7ff;
+	L.cpu.cycles--;
+	if (L.ee.type) eeprom_counter(c, L.counter);
+}
+
 static void cart_strobe(int s)
 {
-	if (s) L.counter = 0;
+	if (s) { if (L.ee.type) eeprom_counter(L.counter, 0); L.counter = 0; }
 	if (s && !L.strobe) L.shifter = (L.shifter << 1) | L.addrdata;
 	L.strobe = s;
 }
@@ -405,6 +423,7 @@ static void suzy_write(int a, u8 v)
 	case 0x90: L.busen = v; break;
 	case 0x91: L.sprgo = v; if (!(v & 1)) L.suzy_left = 0; break;
 	case 0x92: L.sprsys = v; break;
+	case 0xb2: case 0xb3: cart_write(); break;
 	}
 }
 
@@ -456,7 +475,7 @@ static int mikey_read(int a)
 		r |= (L.iodir & 2) ? L.iodat & 2 : 0;
 		r |= (L.iodir & 4) ? L.iodat & 4 : 4;
 		r |= (L.iodir & 8) ? ((L.iodat & 8) && !(line >= 1 && line <= 3) ? 8 : 0) : 0;
-		r |= (L.iodir & 16) ? L.iodat & 16 : 16;
+		r |= (L.iodir & 16) ? L.iodat & 16 : L.ee.type ? L.ee.out : 16;
 		return r; }
 	case 0x8c: uart_sync(now()); L.cpu.irq = L.irqf != 0; return (L.tx_busy ? 0 : 0xa0) | (L.rx_ready ? 0x40 : 0) | L.rx_over;
 	case 0x8d: uart_sync(now()); L.rx_ready = 0; return L.rxd;
@@ -611,6 +630,7 @@ void lynx_reset(void)
 #else
 	L.cpu.read = io_read; L.cpu.write = io_write;
 #endif
+	if (L.ee.type) { L.ee_read = (int (*)(int))L.cpu.read; L.cpu.read = (void *)read_ee; eeprom_reset(); }
 	L.cpu.s = 0x1ff; L.cpu.p = 0x34; L.cpu.pc = L.rom[0x1fc] | (L.rom[0x1fd] << 8);
 	cpu6502_setp(&L.cpu);
 	find_event(0);
@@ -624,7 +644,7 @@ int lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsample
 	for (i = 1; i < 4096; i++) par12[i] = par12[i >> 1] ^ (i & 1);
 	if (size < 64 + 256) return 0;
 	if (!memcmp(lnx, "LYNX", 4)) {
-		p0 = lnx[4] | (lnx[5] << 8); p1 = lnx[6] | (lnx[7] << 8); L.rotation = lnx[58];
+		p0 = lnx[4] | (lnx[5] << 8); p1 = lnx[6] | (lnx[7] << 8); L.rotation = lnx[58]; eeprom_init(lnx[60]);
 		lnx += 64; size -= 64;
 	} else { p1 = 0; for (p0 = 0x100; p0 < 0x800 && (p0 << 8) < size; p0 <<= 1); }
 	for (L.shift0 = 0; L.shift0 < 11 && (1u << L.shift0) < p0; L.shift0++);
