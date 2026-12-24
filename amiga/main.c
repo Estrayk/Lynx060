@@ -31,10 +31,10 @@
 #include <proto/lowlevel.h>
 #include <proto/timer.h>
 #include <proto/Picasso96.h>
-#include <devices/ahi.h>
 #include <clib/alib_protos.h>
 #include "../src/lynx.h"
 #include "window.h"
+#include "ahi.h"
 
 #define VERSION "0.2"
 const char ver[] = "$VER: Lynx060 " VERSION " (24.12.2026)";
@@ -444,32 +444,30 @@ static void show(void)
 /* ---- sound --------------------------------------------------------------------
  *
  * Paula: one voice for each Lynx channel, through audio.device.
- * A queue of four blocks as long as a frame; waiting for the oldest one is
- * what keeps the emulation at the right speed.
- * AHI: the four mixed here, 16 bit stereo, through ahi.device. Two linked
- * requests, no more: that is what its documentation describes. They are two
- * frames long, so a timer spreads the frames evenly. */
+ * AHI: the four mixed here, see ahi.c.
+ * Both with a queue of blocks as long as a frame. Waiting for the oldest
+ * one is what keeps the emulation at the right speed. */
 
 #define PERIOD 161              /* Paula: 22 kHz */
-#define AHIRATE 22050
 #define BLOCK 368               /* samples per request, one 60th of a second */
 #define NBLOCK 4
 enum { S_OFF, S_PAULA, S_AHI };
 static const UBYTE voice[4] = { 0, 1, 2, 3 };
 static struct MsgPort *aport; static struct IORequest *aio[NBLOCK][4]; static BYTE *abuf[NBLOCK][4];
-static int audio, nreq, nblock, blen, ablock, afill; static UBYTE busy[NBLOCK]; static ULONG clockrate, underruns;
+static int audio, ablock, afill; static UBYTE busy[NBLOCK]; static ULONG clockrate, underruns;
 
 static int block_left(int b)
 {
 	int i, n = 0;
-	if (busy[b]) for (i = 0; i < nreq; i++) if (!CheckIO(aio[b][i])) n++;
+	if (busy[b]) for (i = 0; i < 4; i++) if (!CheckIO(aio[b][i])) n++;
 	return n;
 }
 
 static void close_audio(void)
 {
 	int b, i, k, n = 0;
-	if (audio) {
+	if (audio == S_AHI) ahi_close();
+	if (audio == S_PAULA) {
 		/* Let them play out, a few hundredths of a second. Aborting a
 		 * request starts the next one, and audio.device can lose one
 		 * that is aborted right then; so only as a last resort, and
@@ -479,9 +477,9 @@ static void close_audio(void)
 			if (!n) break;
 			Delay(1);
 		}
-		for (k = 1; k <= nblock; k++) {
-			b = (ablock + nblock - k) % nblock;
-			if (busy[b]) for (i = 0; i < nreq; i++) {
+		for (k = 1; k <= NBLOCK; k++) {
+			b = (ablock + NBLOCK - k) % NBLOCK;
+			if (busy[b]) for (i = 0; i < 4; i++) {
 				if (n && !CheckIO(aio[b][i])) AbortIO(aio[b][i]);
 				WaitIO(aio[b][i]);
 			}
@@ -498,26 +496,21 @@ static void close_audio(void)
 
 static int open_audio(void)
 {
-	static UBYTE all[1] = { 15 }; int b, i, ahi = cfg.sound == S_AHI, z = ahi ? sizeof(struct AHIRequest) : sizeof(struct IOAudio);
-	nreq = ahi ? 1 : 4; nblock = ahi ? 2 : NBLOCK; blen = ahi ? 2 * BLOCK : BLOCK;
+	static UBYTE all[1] = { 15 }; struct IOAudio *a; int b, i;
+	if (cfg.sound == S_AHI) return ahi_open() ? audio = S_AHI : 0;
 	if (!(aport = CreateMsgPort())) return 0;
-	for (b = 0; b < nblock; b++) for (i = 0; i < nreq; i++) {
-		if (!(aio[b][i] = CreateIORequest(aport, z))) return 0;
-		if (!(abuf[b][i] = AllocVec(ahi ? blen * 4 : blen, (ahi ? MEMF_PUBLIC : MEMF_CHIP) | MEMF_CLEAR))) return 0;
+	for (b = 0; b < NBLOCK; b++) for (i = 0; i < 4; i++) {
+		if (!(aio[b][i] = CreateIORequest(aport, sizeof(struct IOAudio)))) return 0;
+		if (!(abuf[b][i] = AllocVec(BLOCK, MEMF_CHIP | MEMF_CLEAR))) return 0;
 	}
-	if (ahi) {
-		((struct AHIRequest *)aio[0][0])->ahir_Version = 4;
-		if (OpenDevice((STRPTR)AHINAME, AHI_DEFAULT_UNIT, aio[0][0], 0)) return 0;
-	} else {
-		struct IOAudio *a = (struct IOAudio *)aio[0][0];
-		a->ioa_Request.io_Message.mn_Node.ln_Pri = 100;
-		a->ioa_Data = all; a->ioa_Length = 1;
-		if (OpenDevice((STRPTR)"audio.device", 0, aio[0][0], 0)) return 0;
-	}
-	audio = cfg.sound;
-	for (b = nblock - 1; b >= 0; b--) for (i = nreq - 1; i >= 0; i--) {
-		CopyMem(aio[0][0], aio[b][i], z);
-		if (!ahi) aio[b][i]->io_Unit = (struct Unit *)(1 << voice[i]);
+	a = (struct IOAudio *)aio[0][0];
+	a->ioa_Request.io_Message.mn_Node.ln_Pri = 100;
+	a->ioa_Data = all; a->ioa_Length = 1;
+	if (OpenDevice((STRPTR)"audio.device", 0, aio[0][0], 0)) return 0;
+	audio = S_PAULA;
+	for (b = NBLOCK - 1; b >= 0; b--) for (i = 3; i >= 0; i--) {
+		*(struct IOAudio *)aio[b][i] = *a;
+		aio[b][i]->io_Unit = (struct Unit *)(1 << voice[i]);
 	}
 	return 1;
 }
@@ -539,14 +532,15 @@ static void wait_block(int b)
 {
 	int i;
 	if (!busy[b]) return;
-	for (i = 0; i < nreq; i++) WaitIO(aio[b][i]);
+	for (i = 0; i < 4; i++) WaitIO(aio[b][i]);
 	busy[b] = 0;
 }
 
 static int queued(void)
 {
 	int b, n = 0;
-	for (b = 0; b < NBLOCK; b++) if (busy[b]) { if (CheckIO(aio[b][nreq - 1])) wait_block(b); else n++; }
+	if (audio == S_AHI) return ahi_waiting();
+	for (b = 0; b < NBLOCK; b++) if (busy[b]) { if (CheckIO(aio[b][4 - 1])) wait_block(b); else n++; }
 	return n;
 }
 
@@ -569,51 +563,40 @@ static void mix(int from, LONG *d, int n)
 	while (n--) *d++ = *s0++ * m0 + *s1++ * m1 + *s2++ * m2 + *s3++ * m3;
 }
 
-/* Waits until it is time for the frame after one with n samples. A bit too
- * fast on purpose: the full queue of AHI has the last word. */
-static void pace(int n)
+static void play_ahi(void)
 {
-	static ULONG due; ULONG now = tick(); LONG left;
-	due += n * (efreq / 100) / (AHIRATE / 100) * 255 / 256;
-	left = due - now;
-	if (left < 0 || left > (LONG)efreq / 10) { due = now; return; }
-	if (left < (LONG)efreq / 2000) return;
-	treq.tr_node.io_Message.mn_ReplyPort = aport;
-	treq.tr_node.io_Command = TR_ADDREQUEST;
-	((struct EClockVal *)&treq.tr_time)->ev_hi = 0; ((struct EClockVal *)&treq.tr_time)->ev_lo = left;
-	DoIO((struct IORequest *)&treq);
+	static LONG *to; int done = 0;
+	while (done < L.aud_pos) {
+		int n = AHIBLOCK - afill;
+		if (n > L.aud_pos - done) n = L.aud_pos - done;
+		if (!afill) to = ahi_block();           /* this is what keeps the pace */
+		mix(done, to + afill, n);
+		afill += n; done += n;
+		if (afill == AHIBLOCK) { ahi_send(); afill = 0; }
+	}
+	underruns = ahi_silent;
 }
 
 static void play(void)
 {
 	int done = 0, i;
 	while (done < L.aud_pos) {
-		int n = blen - afill;
+		int n = BLOCK - afill;
 		if (n > L.aud_pos - done) n = L.aud_pos - done;
 		if (!afill) wait_block(ablock);         /* this is what keeps the pace */
-		if (audio == S_AHI) mix(done, (LONG *)abuf[ablock][0] + afill, n);
-		else for (i = 0; i < 4; i++) CopyMem(L.aud_buf[i] + done, abuf[ablock][i] + afill, n);
+		for (i = 0; i < 4; i++) CopyMem(L.aud_buf[i] + done, abuf[ablock][i] + afill, n);
 		afill += n; done += n;
-		if (afill < blen) continue;
+		if (afill < BLOCK) continue;
 		if (!queued()) underruns++;
-		if (audio == S_AHI) {
-			struct AHIRequest *a = (struct AHIRequest *)aio[ablock][0]; int last = ablock ^ 1;
-			a->ahir_Std.io_Message.mn_Node.ln_Pri = 0;
-			a->ahir_Std.io_Command = CMD_WRITE; a->ahir_Std.io_Offset = 0;
-			a->ahir_Std.io_Data = abuf[ablock][0]; a->ahir_Std.io_Length = blen * 4;
-			a->ahir_Type = AHIST_S16S; a->ahir_Frequency = AHIRATE; a->ahir_Volume = 0x10000; a->ahir_Position = 0x8000;
-			a->ahir_Link = busy[last] ? (struct AHIRequest *)aio[last][0] : NULL;
-			SendIO((struct IORequest *)a);
-		} else for (i = 0; i < 4; i++) {
+		for (i = 0; i < 4; i++) {
 			struct IOAudio *a = (struct IOAudio *)aio[ablock][i];
 			a->ioa_Request.io_Command = CMD_WRITE; a->ioa_Request.io_Flags = ADIOF_PERVOL;
-			a->ioa_Data = (UBYTE *)abuf[ablock][i]; a->ioa_Length = blen;
+			a->ioa_Data = (UBYTE *)abuf[ablock][i]; a->ioa_Length = BLOCK;
 			a->ioa_Period = PERIOD; a->ioa_Volume = volume(i); a->ioa_Cycles = 1;
 			BeginIO((struct IORequest *)a);
 		}
-		busy[ablock] = 1; ablock = (ablock + 1) % nblock; afill = 0;
+		busy[ablock] = 1; ablock = (ablock + 1) % NBLOCK; afill = 0;
 	}
-	if (audio == S_AHI) pace(done);
 }
 
 /* ---- controls ---------------------------------------------------------------- */
@@ -741,12 +724,13 @@ static int run_game(const char *path, ULONG limit)
 		L.aud_pos = 0;
 		lynx_frame();
 		/* late: leave out the drawing of some frames */
-		if (audio && !arg[A_FAST] && queued() < 2 && skip < 4 && n > 60) skip++;
+		if (audio && !arg[A_FAST] && queued() < (audio == S_AHI ? 4 : 2) && skip < 4 && n > 60) skip++;
 		else { skip = 0; show(); }
 		busyt += tick() - x;
-		if (audio && !speed && !arg[A_FAST]) play();
+		if (audio && !speed && !arg[A_FAST]) { if (audio == S_AHI) play_ahi(); else play(); }
 		else if (!audio && !speed && !arg[A_FAST]) {
-			static ULONG due; ULONG now_ = tick(), step = efreq / 60;
+			static ULONG due, last; ULONG now_ = tick(), step = ((ULONG)L.T - last) / 16 * (efreq / 100) / (TICKS_PER_SEC / 1600);  /* time of the Lynx */
+			last = L.T; if (step > efreq / 10) step = efreq / 60;
 			if ((LONG)(now_ - due) > (LONG)efreq / 4 || !due) due = now_;
 			while ((LONG)(tick() - due) < 0) WaitTOF();
 			due += step;
