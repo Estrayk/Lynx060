@@ -1,0 +1,112 @@
+/* lynx.h - Atari Lynx emulator for the 68060 */
+#ifndef LYNX_H
+#define LYNX_H
+typedef unsigned char u8; typedef signed char s8;
+typedef unsigned short u16; typedef short s16;
+typedef unsigned int u32; typedef int s32;
+#include "cpu6502_060.h"
+
+#define SCRW 160
+#define SCRH 102
+#define TICKS_PER_SEC 16000000
+
+/* joystick register bits */
+#define JOY_A 0x01
+#define JOY_B 0x02
+#define JOY_OPT2 0x04
+#define JOY_OPT1 0x08
+#define JOY_RIGHT 0x10
+#define JOY_LEFT 0x20
+#define JOY_DOWN 0x40
+#define JOY_UP 0x80
+
+struct timer {
+	s32 cur;                /* counter */
+	u32 last;               /* time of the last clock counted */
+	u8 bk, ctla, done, link; /* link: timer whose borrow clocks this one, 255 none */
+};
+
+struct audch {
+	s32 left;               /* ticks until the next shift */
+	u32 period;             /* ticks per shift, 0 = not running */
+	u16 lfsr, taps;
+	s8 vol, out;
+	u8 fb, ctl, bk, cnt, misc;
+	u8 pad;
+};
+
+struct pallog { u8 line, reg, val, pad; };
+#define PALLOG 768
+
+struct lynx {
+	struct cpu6502 cpu;
+	u8 *ram;                /* 64K, what the 65C02 executes */
+	u32 T;                  /* time in 16 MHz ticks */
+	u32 slice_t; s32 slice_c; /* start of the CPU slice */
+	u32 next_ev;
+	struct timer tm[8];
+	u8 irqf;                /* pending interrupts */
+	u8 mapctl, romin, vecin;
+	u8 under[512];          /* RAM below the ROM */
+	u8 rom[512];
+	/* sleep and Suzy */
+	u8 asleep, sprgo, busen, sprsys, sysflags; /* sysflags: SPRSYS read bits 5-6 */
+	u8 signA, signC, sprinit;
+	s32 suzy_left; u32 wake;
+	u16 sw[24];             /* FC00-FC2F as words */
+	u8 pens[16];
+	/* video */
+	u16 dispadr, dispcur; u8 dispctl, pbkup;
+	u32 frame_t, line_t;    /* start of the frame, ticks per line */
+	u8 pal[32], pal0[32];   /* GREEN0-F, BLUERED0-F; now, and at the top of the frame */
+	struct pallog plog[PALLOG]; int nplog;
+	int frame_done; u32 frames;
+	/* UART */
+	u8 serctl, rxd, rx_ready, tx_busy, txd, rx_over; u32 tx_end;
+	/* cartridge */
+	u8 *cart; u32 cartsize; u32 mask0, mask1; int shift0, shift1; u8 *bank1;
+	u8 shifter, strobe, addrdata, iodir, iodat; u16 counter;
+	u8 rotation;
+	/* input */
+	u8 joy, switches;
+	/* audio */
+	struct audch ch[4]; u8 atten[4], mpan, mstereo;
+	u32 aud_t;              /* time up to which samples exist */
+	u32 aud_step, aud_frac; /* ticks per sample, 16.16 */
+	s8 *aud_buf[4]; int aud_pos, aud_max;
+	u32 stat_events, stat_slices, stat_io, stat_sprites;
+};
+extern struct lynx L;
+
+int  lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsamples);
+void lynx_exit(void);
+void lynx_reset(void);
+void lynx_frame(void);          /* runs until the end of a Lynx frame */
+void lynx_audio_sync(void);     /* samples up to now */
+
+
+
+int  suzy_paint(void);          /* draws the SCB list, returns ticks */
+
+/* One sprite line on its way to the screen. The assembler knows the offsets. */
+struct sline {
+	const u8 *src;          /*  0 packed or literal data */
+	const u8 *end;          /*  4 its end */
+	u8 *dst;                /*  8 first output pixel, in the chunky line */
+	s32 room;               /* 12 output pixels until the far screen edge */
+	u32 hsiz;               /* 16 8.8 */
+	u32 acc;                /* 20 */
+	const u32 *pen;         /* 24 16 pens, each four times in its long */
+	u8 *stop;               /* 28 result: past the last pixel written */
+};
+/* [bpp-1 | packed*4 | left*8 | scaled*16] */
+typedef void (*linefn)(struct sline *);
+extern const linefn suzy_lines[32];
+
+/* chunky line -> 4 bit screen. n = groups of 8 pixels. s must be long aligned */
+void suzy_put(const u8 *s, u8 *d, int n);                       /* pen 0 transparent */
+void suzy_xor(const u8 *s, u8 *d, int n);
+int  suzy_coll(const u8 *s, u8 *d, int n, u32 id, int best);    /* returns highest number met */
+void suzy_solid(const u8 *line, u8 *d, int a, int b);           /* pixels a to b-1, all opaque */
+void suzy_mark(const u8 *s, u8 *d, int n, u32 id);              /* the same without looking */
+#endif

@@ -1,0 +1,593 @@
+/* core.c - Lynx system: memory map, Mikey, cartridge, scheduler.
+ *
+ * Nothing here runs per CPU cycle or per scan line. The 65C02 runs until the
+ * next event that can be noticed; timers are brought up to date only then or
+ * when the game looks at them.
+ */
+#include <string.h>
+#include <stdlib.h>
+#include "lynx.h"
+
+struct lynx L;
+
+/* a 65C02 cycle takes 4.75 ticks on average (5, or 4 in page mode) */
+#define CYC2TICK(c) (((c) * 19) >> 2)
+#define TICK2CYC(t) ((((u32)(t) << 2) + 18) / 19)
+#define FAR_AWAY 0x3fffffff
+#define UART_BITS 11
+
+static u8 *membase;
+static void schedule(void);
+
+static __inline__ u32 now(void) { return L.slice_t + CYC2TICK(L.slice_c - L.cpu.cycles); }
+
+/* ---- timers ---------------------------------------------------------- */
+
+static const u8 tlink[8] = { 255, 255, 0, 1, 2, 3, 255, 5 };
+
+static __inline__ int trunning(struct timer *t)
+{
+	return (t->ctla & 8) && ((t->ctla & 0x10) || !t->done);
+}
+
+static int framepend;             /* timer 2 ended: a new frame begins */
+
+static void timers_sync(u32 t)
+{
+	static const u8 order[8] = { 0, 2, 4, 1, 3, 5, 7, 6 };
+	u32 borrow[8];
+	int k;
+	for (k = 0; k < 8; k++) {
+		int i = order[k]; struct timer *p = &L.tm[i]; u32 n, b;
+		borrow[i] = 0;
+		if (!(p->ctla & 8)) continue;
+		if ((p->ctla & 7) == 7) {
+			if (p->link == 255 || !(n = borrow[p->link])) continue;
+		} else {
+			int s = 4 + (p->ctla & 7);
+			n = (t - p->last) >> s;
+			if (!n) continue;
+			p->last += n << s;
+		}
+		if (!(p->ctla & 0x10) && p->done) continue;
+		if (n <= (u32)p->cur) { p->cur -= n; continue; }
+		n -= p->cur + 1; b = 1;
+		if (p->ctla & 0x10) {
+			u32 per = p->bk + 1;
+			if (n >= per) { u32 q = n / per; b += q; n -= q * per; }
+			p->cur = p->bk - n;
+		} else p->cur = 0;
+		p->done = 8;
+		borrow[i] = b;
+		if (i == 2) framepend = 1;
+		if ((p->ctla & 0x80) && i != 4) L.irqf |= 1 << i;
+	}
+}
+
+/* ticks from T until the next borrow of timer i, and its period */
+static u32 tnext(int i, u32 t, u32 *period)
+{
+	struct timer *p = &L.tm[i]; u32 f, per;
+	if (!trunning(p)) { *period = FAR_AWAY; return FAR_AWAY; }
+	if ((p->ctla & 7) == 7) {
+		u32 sp;
+		if (p->link == 255) { *period = FAR_AWAY; return FAR_AWAY; }
+		f = tnext(p->link, t, &sp);
+		if (f >= FAR_AWAY) { *period = FAR_AWAY; return FAR_AWAY; }
+		if (sp >= FAR_AWAY >> 8) { *period = FAR_AWAY; return p->cur ? FAR_AWAY : f; }
+		f += p->cur * sp;
+		per = (p->bk + 1) * sp;
+	} else {
+		int s = 4 + (p->ctla & 7);
+		f = p->last + ((p->cur + 1) << s) - t;
+		if ((s32)f < 0) f = 0;
+		per = (p->bk + 1) << s;
+	}
+	*period = (p->ctla & 0x10) ? per : FAR_AWAY;
+	return f;
+}
+
+/* ---- interrupts and UART --------------------------------------------- */
+
+static u32 uart_byte(void)
+{
+	u32 per, f = tnext(4, now(), &per); (void)f;
+	if (per >= FAR_AWAY >> 8) per = 64;
+	return per * 8 * UART_BITS;
+}
+
+static void uart_sync(u32 t)
+{
+	if (L.tx_busy && (s32)(t - L.tx_end) >= 0) {
+		L.tx_busy = 0;
+		if (L.rx_ready) L.rx_over = 8;
+		L.rxd = L.txd; L.rx_ready = 1;  /* the wire loops back */
+		if (L.serctl & 2) { L.tx_busy = 1; L.txd = 0; L.tx_end = t + uart_byte(); }
+	}
+	if (((L.serctl & 0x80) && !L.tx_busy) || ((L.serctl & 0x40) && L.rx_ready)) L.irqf |= 0x10;
+}
+
+static void newframe(u32 t);
+
+static void sync_all(u32 t)
+{
+	timers_sync(t);
+	uart_sync(t);
+	L.cpu.irq = L.irqf != 0;
+}
+
+/* Sets L.next_ev from the state at time t */
+static void find_event(u32 t)
+{
+	u32 best, per; int i;
+	best = tnext(2, t, &per);
+	if (best >= FAR_AWAY) {
+		/* display timers not set yet: 60 Hz */
+		best = L.frame_t + TICKS_PER_SEC / 60 - t;
+		if ((s32)best < 0) best = 0;
+	}
+	for (i = 0; i < 8; i++)
+		if ((L.tm[i].ctla & 0x88) == 0x88 && i != 2 && i != 4) {
+			u32 f = tnext(i, t, &per);
+			if (f < best) best = f;
+		}
+	if (L.tx_busy) { u32 f = L.tx_end - t; if ((s32)f < 0) f = 0; if (f < best) best = f; }
+	L.next_ev = t + best;
+}
+
+/* From an I/O handler: the schedule changed, the CPU slice may have to end sooner */
+static void schedule(void)
+{
+	u32 t = now(); s32 c;
+	find_event(t);
+	c = L.next_ev - t; c = c <= 0 ? 0 : (s32)TICK2CYC(c);
+	L.slice_c += c - L.cpu.cycles;  /* keeps now() */
+	L.cpu.cycles = c;
+}
+
+static void stop_slice(void) { L.slice_c -= L.cpu.cycles; L.cpu.cycles = 0; }
+
+/* ---- video ------------------------------------------------------------ */
+
+static void newframe(u32 t)
+{
+	u32 per;
+	L.frame_done = 1; L.frames++;
+	L.frame_t = t;
+	tnext(0, t, &per); L.line_t = per < FAR_AWAY >> 8 ? per : TICKS_PER_SEC / 60 / 105;
+}
+
+static void pal_write(int r, u8 v)
+{
+	u32 line;
+	if (L.pal[r] == v) return;
+	L.pal[r] = v;
+	line = (now() - L.frame_t) / L.line_t;
+	if (line < 3 || line >= 3 + SCRH) { if (line < 3) L.pal0[r] = v; return; }
+	if (L.nplog < PALLOG) { struct pallog *p = &L.plog[L.nplog++]; p->line = line - 3; p->reg = r; p->val = v; }
+}
+
+/* ---- audio ------------------------------------------------------------- */
+
+static u8 par12[4096];
+
+static void aud_period(void)
+{
+	int i; u32 sp, per;
+	tnext(7, L.T, &sp);
+	for (i = 0; i < 4; i++) {
+		struct audch *c = &L.ch[i];
+		if (!(c->ctl & 8) || !(c->ctl & 0x10)) per = 0;
+		else if ((c->ctl & 7) == 7) per = sp >= FAR_AWAY >> 8 ? 0 : sp * (c->bk + 1);
+		else per = (c->bk + 1) << (4 + (c->ctl & 7));
+		sp = per ? per : FAR_AWAY;
+		if (per < 64) per = 0;          /* above 250 kHz: a constant level */
+		if (per != c->period) { if (!c->period || c->left > (s32)per) c->left = per; c->period = per; }
+	}
+}
+
+/* n samples of one channel; replaced by assembler where it matters */
+static void aud_render(struct audch *c, s8 *d, int n, u32 step)
+{
+	s32 left = c->left; u32 per = c->period; s32 out = c->out;
+	if (!per) { memset(d, (u8)out, n); return; }
+	step >>= 16;
+	while (n--) {
+		left -= step;
+		while (left <= 0) {
+			u32 in = par12[c->lfsr & c->taps] ^ 1;
+			c->lfsr = ((c->lfsr << 1) & 0xffe) | in;
+			if (c->ctl & 0x20) {
+				out += in ? c->vol : -c->vol;
+				if (out > 127) out = 127; else if (out < -128) out = -128;
+			} else { out = in ? c->vol : -c->vol; if (out > 127) out = 127; }
+			left += per;
+		}
+		*d++ = out;
+	}
+	c->left = left; c->out = out;
+}
+
+static void aud_sync(u32 t)
+{
+	int n, i; u32 st = L.aud_step >> 16;
+	if ((s32)(t - L.aud_t) < (s32)st) return;
+	n = (t - L.aud_t) / st;
+	L.aud_t += n * st;
+	if (n > L.aud_max - L.aud_pos) n = L.aud_max - L.aud_pos;
+	if (n <= 0) return;
+	for (i = 0; i < 4; i++) aud_render(&L.ch[i], L.aud_buf[i] + L.aud_pos, n, L.aud_step);
+	L.aud_pos += n;
+}
+void lynx_audio_sync(void) { aud_sync(L.T); }
+
+static void aud_write(int a, u8 v)
+{
+	struct audch *c;
+	aud_sync(now());
+	if (a >= 0x40) {
+		if (a == 0x50) L.mstereo = v; else if (a == 0x44) L.mpan = v; else if (a < 0x44) L.atten[a & 3] = v;
+		return;
+	}
+	c = &L.ch[(a >> 3) & 3];
+	switch (a & 7) {
+	case 0: c->vol = v; break;
+	case 1: c->fb = v; break;
+	case 2: c->out = v; break;
+	case 3: c->lfsr = (c->lfsr & 0xf00) | v; break;
+	case 4: c->bk = v; aud_period(); break;
+	case 5: c->ctl = v; aud_period(); break;
+	case 6: c->cnt = v; break;
+	case 7: c->misc = v; c->lfsr = (c->lfsr & 0xff) | ((v & 0xf0) << 4); break;
+	}
+	c->taps = (c->fb & 0x3f) | ((c->fb & 0xc0) << 4) | (c->ctl & 0x80);
+}
+
+static u8 aud_read(int a)
+{
+	struct audch *c;
+	aud_sync(now());
+	if (a >= 0x40) return a == 0x50 ? L.mstereo : a == 0x44 ? L.mpan : a < 0x44 ? L.atten[a & 3] : 0xff;
+	c = &L.ch[(a >> 3) & 3];
+	switch (a & 7) {
+	case 0: return c->vol;
+	case 1: return c->fb;
+	case 2: return c->out;
+	case 3: return c->lfsr;
+	case 4: return c->bk;
+	case 5: return c->ctl;
+	case 6: return c->cnt;
+	default: return (c->misc & 0x0f) | ((c->lfsr >> 4) & 0xf0);
+	}
+}
+
+/* ---- cartridge ---------------------------------------------------------- */
+
+static int cart_read(int bank)
+{
+	u8 v = 0xff;
+	if (!bank) { if (L.mask0) v = L.cart[((L.shifter << L.shift0) + (L.counter & ((1 << L.shift0) - 1))) & L.mask0]; }
+	else if (L.mask1) v = L.bank1[((L.shifter << L.shift1) + (L.counter & ((1 << L.shift1) - 1))) & L.mask1];
+	if (!L.strobe) L.counter = (L.counter + 1) & 0x7ff;
+	L.cpu.cycles--;
+	return v;
+}
+
+static void cart_strobe(int s)
+{
+	if (s) L.counter = 0;
+	if (s && !L.strobe) L.shifter = (L.shifter << 1) | L.addrdata;
+	L.strobe = s;
+}
+
+/* ---- memory map ---------------------------------------------------------- */
+
+static void mapctl(u8 v)
+{
+	int rom = !(v & 4), vec = !(v & 8), i;
+	L.mapctl = v;
+	if (rom != L.romin) {
+		if (rom) { memcpy(L.under, L.ram + 0xfe00, 0x1f8); memcpy(L.ram + 0xfe00, L.rom, 0x1f8); }
+		else memcpy(L.ram + 0xfe00, L.under, 0x1f8);
+		L.romin = rom;
+	}
+	if (vec != L.vecin) {
+		for (i = 0x1fa; i < 0x200; i++)
+			if (vec) { L.under[i] = L.ram[0xfe00 + i]; L.ram[0xfe00 + i] = L.rom[i]; }
+			else L.ram[0xfe00 + i] = L.under[i];
+		L.vecin = vec;
+	}
+}
+
+/* Suzy and the display see RAM everywhere */
+static u8 mapsave;
+static void ram_view(void) { mapsave = L.mapctl; if (L.romin || L.vecin) mapctl(L.mapctl | 0x0c); }
+static void cpu_view(void) { if (L.mapctl != mapsave) mapctl(mapsave); }
+
+/* ---- Suzy registers -------------------------------------------------------- */
+
+static void math_mul(void)
+{
+	u32 r = (u32)L.sw[0x14 >> 1] * L.sw[0x12 >> 1];
+	L.sysflags &= ~0x20;
+	if ((L.sprsys & 0x80) && (L.signA ^ L.signC)) { if (r) L.sysflags |= 0x20; r = -r; }
+	L.sw[0x22 >> 1] = r >> 16; L.sw[0x20 >> 1] = r;
+	if (L.sprsys & 0x40) {
+		u32 a = ((u32)L.sw[0x2e >> 1] << 16) | L.sw[0x2c >> 1], s = a + r;
+		if (s < a) L.sysflags |= 0x60; else L.sysflags &= ~0x60;
+		L.sw[0x2e >> 1] = s >> 16; L.sw[0x2c >> 1] = s;
+	}
+}
+
+static void math_div(void)
+{
+	u32 n = ((u32)L.sw[0x22 >> 1] << 16) | L.sw[0x20 >> 1], d = L.sw[0x16 >> 1], q, r;
+	L.sysflags &= ~0x60;
+	if (d) { q = n / d; r = n - q * d; if (r) L.sysflags |= 0x20; }
+	else { q = 0xffffffff; r = 0; L.sysflags |= 0x60; }
+	L.sw[0x14 >> 1] = q >> 16; L.sw[0x12 >> 1] = q;
+	L.sw[0x2e >> 1] = 0; L.sw[0x2c >> 1] = r;
+}
+
+static int isneg(u16 v) { return ((v - 1) & 0x8000) != 0; }
+
+static int suzy_read(int a)
+{
+	if (a < 0x80) {
+		int r = a & 0x3f;
+		return r < 0x30 ? ((u8 *)L.sw)[r ^ 1] : 0xff;
+	}
+	switch (a) {
+	case 0x88: return 1;
+	case 0x92: return (L.suzy_left > 0) | (L.sprsys & 0x1a) | L.sysflags;
+	case 0xb0: {
+		u8 j = L.joy;
+		if (L.sprsys & 8) j = (j & 15) | ((j & 0x50) << 1) | ((j & 0xa0) >> 1);
+		return j; }
+	case 0xb1: return L.switches;
+	case 0xb2: return cart_read(0);
+	case 0xb3: return cart_read(1);
+	}
+	return 0xff;
+}
+
+static void suzy_write(int a, u8 v)
+{
+	if (a < 0x80) {
+		int r = a & 0x3f;
+		if (r >= 0x30) return;
+		if (r & 1) ((u8 *)L.sw)[r ^ 1] = v; else L.sw[r >> 1] = v;
+		switch (a) {
+		case 0x53: if (L.sprsys & 0x80) { u16 w = L.sw[0x12 >> 1]; if ((L.signC = isneg(w))) L.sw[0x12 >> 1] = -w; } break;
+		case 0x55: if (L.sprsys & 0x80) { u16 w = L.sw[0x14 >> 1]; if ((L.signA = isneg(w))) L.sw[0x14 >> 1] = -w; } math_mul(); break;
+		case 0x63: math_div(); break;
+		case 0x6c: L.sysflags &= ~0x40; break;
+		}
+		return;
+	}
+	switch (a) {
+	case 0x83: L.sprinit = v; break;
+	case 0x90: L.busen = v; break;
+	case 0x91: L.sprgo = v; if (!(v & 1)) L.suzy_left = 0; break;
+	case 0x92: L.sprsys = v; break;
+	}
+}
+
+/* CPUSLEEP: Suzy gets the bus. The whole list is drawn at once and the
+ * CPU sleeps for the time it would have taken. */
+static void cpu_sleep(void)
+{
+	if (!(L.busen & 1)) return;
+	if (L.sprgo & 1) {
+		ram_view();
+		L.suzy_left = suzy_paint();
+		cpu_view();
+		L.sprgo &= ~1;
+	}
+	if (L.suzy_left > 0 && !L.irqf) {
+		L.wake = now() + L.suzy_left;
+		L.asleep = 1;
+		stop_slice();
+	}
+}
+
+/* ---- Mikey registers --------------------------------------------------------- */
+
+static int mikey_read(int a)
+{
+	if (a < 0x20) {
+		struct timer *p = &L.tm[a >> 2];
+		sync_all(now());
+		switch (a & 3) {
+		case 0: return p->bk;
+		case 1: return p->ctla & 0x9f;
+		case 2: return p->cur;
+		default: return p->done;
+		}
+	}
+	if (a <= 0x50) return aud_read(a - 0x20 + (a >= 0x40 ? 0x20 : 0));
+	if (a >= 0xa0 && a < 0xc0) return L.pal[a - 0xa0];
+	switch (a) {
+	case 0x80: case 0x81: sync_all(now()); return L.irqf;
+	case 0x84: case 0x85: return 0;
+	case 0x86: return 0x80;
+	case 0x88: return 1;
+	case 0x8b: {
+		u8 r = 0; u32 line = (now() - L.frame_t) / L.line_t;
+		r |= (L.iodir & 1) ? L.iodat & 1 : 1;
+		r |= (L.iodir & 2) ? L.iodat & 2 : 0;
+		r |= (L.iodir & 4) ? L.iodat & 4 : 4;
+		r |= (L.iodir & 8) ? ((L.iodat & 8) && !(line >= 1 && line <= 3) ? 8 : 0) : 0;
+		r |= (L.iodir & 16) ? L.iodat & 16 : 16;
+		return r; }
+	case 0x8c: sync_all(now()); return (L.tx_busy ? 0 : 0xa0) | (L.rx_ready ? 0x40 : 0) | L.rx_over;
+	case 0x8d: sync_all(now()); L.rx_ready = 0; return L.rxd;
+	case 0x98: return 0xfd;
+	}
+	return 0xff;
+}
+
+static void mikey_write(int a, u8 v)
+{
+	u32 t;
+	if (a < 0x20) {
+		struct timer *p = &L.tm[a >> 2];
+		t = now(); sync_all(t);
+		switch (a & 3) {
+		case 0: p->bk = v; break;
+		case 1:
+			if ((v & 0x40)) p->done = 0;
+			if ((v & 0x48) && (((p->ctla ^ v) & 7) || !(p->ctla & 8))) p->last = t;
+			p->ctla = v & 0xbf;
+			break;
+		case 2: p->cur = v; break;
+		case 3: p->done = v & 8; break;
+		}
+		if ((a >> 2) == 7 && (a & 3) < 2) { L.T = t; aud_sync(t); aud_period(); }
+		schedule();
+		return;
+	}
+	if (a <= 0x50) { aud_write(a - 0x20 + (a >= 0x40 ? 0x20 : 0), v); return; }
+	if (a >= 0xa0 && a < 0xc0) { pal_write(a - 0xa0, a < 0xb0 ? v & 15 : v); return; }
+	switch (a) {
+	case 0x80: sync_all(now()); L.irqf &= ~v; uart_sync(now()); L.cpu.irq = L.irqf != 0; break;
+	case 0x81: sync_all(now()); L.irqf |= v; L.cpu.irq = L.irqf != 0; break;
+	case 0x87: cart_strobe(v & 1); break;
+	case 0x8a: L.iodir = v; break;
+	case 0x8b: L.iodat = v; L.addrdata = (v >> 1) & 1; break;
+	case 0x8c: L.serctl = v; if (v & 8) L.rx_over = 0;
+		if ((v & 2) && !L.tx_busy) { L.tx_busy = 1; L.txd = 0; L.tx_end = now() + uart_byte(); }
+		uart_sync(now()); L.cpu.irq = L.irqf != 0; schedule(); break;
+	case 0x8d: t = now(); uart_sync(t); L.txd = v; L.tx_busy = 1; L.tx_end = t + uart_byte(); schedule(); break;
+	case 0x91: if (!v) cpu_sleep(); break;
+	case 0x92: L.dispctl = v; break;
+	case 0x93: L.pbkup = v; break;
+	case 0x94: L.dispadr = (L.dispadr & 0xff00) | v; goto disp;
+	case 0x95: L.dispadr = (L.dispadr & 0xff) | (v << 8);
+	disp:	if (now() - L.frame_t < 3 * L.line_t) L.dispcur = L.dispadr;
+		break;
+	}
+}
+
+/* ---- CPU side of the I/O pages -------------------------------------------- */
+
+static int io_read(int a)
+{
+	L.stat_io++;
+	if (a < 0xfd00) { if (!(L.mapctl & 1)) return suzy_read(a & 0xff); }
+	else if (a < 0xfe00) { if (!(L.mapctl & 2)) return mikey_read(a & 0xff); }
+	else if (a == 0xfff9) return L.mapctl;
+	return L.ram[a];
+}
+
+static void io_write(int a, int v)
+{
+	L.stat_io++;
+	if (a < 0xfd00) { if (!(L.mapctl & 1)) { suzy_write(a & 0xff, v); return; } }
+	else if (a < 0xfe00) { if (!(L.mapctl & 2)) { mikey_write(a & 0xff, v); return; } }
+	else if (a == 0xfff9) { mapctl(v); return; }
+	else if (a < 0xfff8 ? L.romin : a >= 0xfffa && L.vecin) { L.under[a - 0xfe00] = v; return; }
+	L.ram[a] = v;
+}
+
+/* ---- main loop -------------------------------------------------------------- */
+
+static void event(void)
+{
+	u32 t = L.T;
+	L.stat_events++;
+	sync_all(t);
+	if (!trunning(&L.tm[2]) && t - L.frame_t >= TICKS_PER_SEC / 60) framepend = 1;
+	if (framepend) { framepend = 0; newframe(t); }
+	find_event(t);
+}
+
+void lynx_frame(void)
+{
+	memcpy(L.pal0, L.pal, 32); L.nplog = 0; L.dispcur = L.dispadr;
+	L.frame_done = 0;
+	while (!L.frame_done) {
+		s32 d = L.next_ev - L.T;
+		if (L.asleep) {
+			u32 to = L.next_ev;
+			if ((s32)(L.wake - to) <= 0) { to = L.wake; L.asleep = 0; L.suzy_left = 0; }
+			if ((s32)(to - L.T) > 0) L.T = to;
+			if (!L.asleep) continue;
+			d = 0;
+		}
+		if (d <= 0) {
+			event();
+			if (L.asleep && L.irqf) {   /* interrupts wake the CPU, Suzy waits */
+				L.asleep = 0; L.suzy_left = L.wake - L.T;
+				if (L.suzy_left < 0) L.suzy_left = 0;
+			}
+			continue;
+		}
+		L.stat_slices++;
+		L.slice_t = L.T;
+		L.slice_c = L.cpu.cycles = TICK2CYC(d);
+		cpu6502_run(&L.cpu);
+		L.T = now();
+		L.cpu.cycles = L.slice_c = 0; L.slice_t = L.T;
+	}
+	aud_sync(L.T);
+}
+
+void lynx_reset(void)
+{
+	int i;
+	mapctl(0x0f);
+	memset(L.ram, 0, 65536 + 512);
+	memset(L.tm, 0, sizeof L.tm);
+	for (i = 0; i < 8; i++) L.tm[i].link = tlink[i];
+	L.T = L.frame_t = L.aud_t = 0; L.line_t = TICKS_PER_SEC / 60 / 105;
+	L.irqf = 0; L.asleep = 0; L.suzy_left = 0; L.sprgo = L.busen = L.sprsys = L.sysflags = 0;
+	memset(L.sw, 0, sizeof L.sw); memset(L.pens, 0, 16);
+	L.sw[0x28 >> 1] = 0x7f; L.sw[0x2a >> 1] = 0x7f;
+	L.dispadr = L.dispcur = 0; L.dispctl = 0;
+	memset(L.pal, 0, 32);
+	L.serctl = L.rx_ready = L.tx_busy = L.rx_over = 0;
+	L.shifter = L.strobe = L.addrdata = L.iodir = L.iodat = 0; L.counter = 0;
+	memset(L.ch, 0, sizeof L.ch); L.mstereo = 0; L.mpan = 0;
+	for (i = 0; i < 4; i++) L.atten[i] = 0xff;
+	mapctl(0);
+	memset(&L.cpu, 0, sizeof L.cpu);
+	L.cpu.mem = L.ram; L.cpu.read = io_read; L.cpu.write = io_write;
+	L.cpu.s = 0x1ff; L.cpu.p = 0x34; L.cpu.pc = L.rom[0x1fc] | (L.rom[0x1fd] << 8);
+	cpu6502_setp(&L.cpu);
+	find_event(0);
+}
+
+int lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsamples)
+{
+	int i; u32 p0, p1;
+	memset(&L, 0, sizeof L);
+	memcpy(L.rom, rom512, 512);
+	for (i = 1; i < 4096; i++) par12[i] = par12[i >> 1] ^ (i & 1);
+	if (size < 64 + 256) return 0;
+	if (!memcmp(lnx, "LYNX", 4)) {
+		p0 = lnx[4] | (lnx[5] << 8); p1 = lnx[6] | (lnx[7] << 8); L.rotation = lnx[58];
+		lnx += 64; size -= 64;
+	} else { p1 = 0; for (p0 = 0x100; p0 < 0x800 && (p0 << 8) < size; p0 <<= 1); }
+	for (L.shift0 = 0; L.shift0 < 11 && (1u << L.shift0) < p0; L.shift0++);
+	for (L.shift1 = 0; L.shift1 < 11 && (1u << L.shift1) < p1; L.shift1++);
+	L.mask0 = p0 ? (256u << L.shift0) - 1 : 0; L.mask1 = p1 ? (256u << L.shift1) - 1 : 0;
+	L.cartsize = (L.mask0 ? L.mask0 + 1 : 0) + (L.mask1 ? L.mask1 + 1 : 0);
+	L.cart = malloc(L.cartsize + 4);
+	membase = malloc(65536 + 512 + 256);
+	if (!L.cart || !membase) return 0;
+	memset(L.cart, 0xff, L.cartsize);
+	memcpy(L.cart, lnx, size < L.cartsize ? size : L.cartsize);
+	L.bank1 = L.cart + (L.mask0 ? L.mask0 + 1 : 0);
+	L.ram = (u8 *)(((unsigned long)membase + 255) & ~255ul);
+	L.aud_step = (TICKS_PER_SEC / rate) << 16; L.aud_max = maxsamples;
+	for (i = 0; i < 4; i++) if (!(L.aud_buf[i] = malloc(maxsamples + 4))) return 0;
+	lynx_reset();
+	return 1;
+}
+
+void lynx_exit(void)
+{
+	int i;
+	free(L.cart); free(membase); for (i = 0; i < 4; i++) free(L.aud_buf[i]);
+}
