@@ -85,6 +85,16 @@ static int open_rtg(void)
 	return rtg = 1;
 }
 
+/* BPL1MOD in the display instructions made by MakeVPort() */
+static int system_modulo(int *mod)
+{
+	struct CopList *c = scr->ViewPort.DspIns; struct CopIns *i; int n;
+	if (!c || !(i = c->CopIns)) return 0;
+	for (n = c->Count > 0 ? c->Count : c->MaxCount; n > 0; n--, i++)
+		if ((i->OpCode & 3) == COPPER_MOVE && (i->u3.u4.u1.DestAddr & 0x1fe) == 0x108) { *mod = i->u3.u4.u2.DestData; return 1; }
+	return 0;
+}
+
 static int open_aga(void)
 {
 	ULONG id = (arg[A_PAL] ? PAL_MONITOR_ID : NTSC_MONITOR_ID) | LORES_KEY; int i, top;
@@ -98,21 +108,26 @@ static int open_aga(void)
 	if (!scr) return 0;
 	for (i = 0; i < 4; i++) planes[i] = scr->RastPort.BitMap->Planes[i];
 	rowbytes = scr->RastPort.BitMap->BytesPerRow;
-	copper = arg[A_COPPER];
-	if (copper) {
-		/* each line is shown twice by going back with the modulo */
-		struct UCopList *u = AllocMem(sizeof *u, MEMF_PUBLIC | MEMF_CLEAR); int y;
-		if (u) {
+	copper = 0;
+	if (arg[A_COPPER]) {
+		/* Each line is shown twice by going back with the modulo. How many
+		 * bytes the display really fetches per line depends on the mode and
+		 * the chipset, so start from the modulo that the system worked out. */
+		struct UCopList *u; int y, mod;
+		if (system_modulo(&mod) && (u = AllocMem(sizeof *u, MEMF_PUBLIC | MEMF_CLEAR))) {
 			CINIT(u, 204 * 3 + 8);
 			for (y = 0; y < 204; y++) {
+				int m = (y & 1) ? mod : mod - rowbytes;
 				CWAIT(u, y, 0);
-				CMOVE(u, custom.bpl1mod, (y & 1) ? rowbytes - 40 : -40);
-				CMOVE(u, custom.bpl2mod, (y & 1) ? rowbytes - 40 : -40);
+				CMOVE(u, custom.bpl1mod, m);
+				CMOVE(u, custom.bpl2mod, m);
 			}
 			CEND(u);
 			Forbid(); scr->ViewPort.UCopIns = u; Permit();
 			RethinkDisplay();
-		} else copper = 0;
+			copper = 1;
+			if (arg[A_FRAMES]) printf("modulo %d, row %d, copper list %p\n", mod, rowbytes, (void *)GfxBase->ActiView->LOFCprList->start);
+		}
 	}
 	/* two doubled pixels per byte of source: a nibble for each plane */
 	for (i = 0; i < 256; i++) {
