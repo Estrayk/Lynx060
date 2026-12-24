@@ -19,7 +19,7 @@ An Atari Lynx emulator for the Amiga, written for the 68060.
 
 ## Needs
 
-68060, AmigaOS 3.0 or better, AGA or a P96 graphics card, and the 512 byte
+68060, AmigaOS 3.1 or better, AGA or a P96 graphics card, and the 512 byte
 boot ROM of the Lynx as `lynxboot.img` next to the program. Neither the ROM nor
 any game is included.
 

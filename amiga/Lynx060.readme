@@ -1,0 +1,188 @@
+Short:        Atari Lynx emulator, 68060, RTG and AGA
+Author:       Estrayk
+Uploader:     estrayk33@gmail.com
+Type:         misc/emu
+Version:      0.3
+Architecture: m68k-amigaos >= 3.1.0
+Requires:     68060, AGA or P96, Lynx boot ROM (not included)
+
+Lynx060 0.3
+===========
+
+Lynx060 is an Atari Lynx emulator written from scratch for the Amiga and
+the 68060. The CPU, the sprite engine, the frequent hardware accesses and
+the screen conversions are 68060 assembly. It needs no MMU and no FPU,
+and it does everything through the operating system.
+
+
+Features
+--------
+
+- 65C02 core, sprite engine, maths and collisions in 68060 assembly.
+- RTG (P96) and AGA full screen, and a window on the Workbench.
+- The window works on screens of 8, 15, 16, 24 and 32 bits and on
+  AGA Workbenches, from 1x to 8x.
+- If the graphics card can do it, it scales the window by itself: any
+  size at almost no cost, always with the right shape.
+- Colour changes down the screen, on RTG and on AGA.
+- Games that are played with the console upright (Klax, Gauntlet, NFL
+  Football...) are turned, and so are the joystick directions.
+- Paula sound, one voice for each of the four Lynx channels, or AHI in
+  16-bit stereo.
+- List of games: choose a drawer and play.
+- The EEPROM of the cartridges that have one is kept on disk.
+- Games run at the speed of the real Lynx, however fast the Amiga is.
+
+
+Tested on
+---------
+
+Everything has been developed and tested on a real Amiga 1200 with:
+
+- Mediator 1200TX
+- Trinity 1260 (68060)
+- ATI Radeon 9250 PCI
+
+
+Requirements
+------------
+
+- 68060 processor.
+- AmigaOS 3.1 or better.
+- AGA, or a graphics card with P96.
+- ahi.device V4 or better, only for AHI sound.
+- The boot ROM of the Atari Lynx, a file of 512 bytes. It is not included
+  and I can't send it to you. No games are included either.
+
+
+Installation
+------------
+
+1. Copy the Lynx060 drawer wherever you like.
+2. Put the boot ROM in it, with the name lynxboot.img
+3. Put your games in a drawer called Games next to the program, or in
+   any other place and choose it later.
+
+Games can be .lnx or .lyx files.
+
+
+The window
+----------
+
+Double-click the icon of Lynx060. On the left are the games, on the right
+how to play them.
+
+Drawer        Where the games are. Type it, or press "..." to choose it.
+              The drawers inside are searched too.
+List          Double-click a game to play it.
+Screen        Automatic: RTG if there is a P96 mode for it, or else AGA.
+              RTG (P96): full screen on the graphics card.
+              AGA: full screen on the AGA chipset.
+              Window: on the Workbench, with sharp pixels.
+              Window (card scaled): scaled by the graphics card. Drag the
+              corner to make it bigger or smaller; it keeps its shape.
+              If the card can't do it, the other window opens.
+Window size   1x, 2x, 3x, 4x, 6x or 8x, less if it doesn't fit.
+AGA mode      PAL or NTSC.
+AGA copper    The copper repeats the lines, so that half as much has to be
+              written to chip memory. On by default.
+Turn screen   Automatic: turns the games that need it.
+              Never, Left, Right: for a game that is not recognized.
+Sound         Off, Paula or AHI. AHI uses the mode of Unit 0 in the AHI
+              preferences.
+Play          Plays the chosen game. Esc comes back to the list.
+Save          Keeps the drawer, the game and all the options.
+Quit          Leaves.
+
+Keys in the window:
+
+Cursor up/down      previous or next game
+Shift + up/down     one page
+Ctrl + up/down      first or last game
+Return or P         Play
+S                   Save
+Esc or Q            Quit
+
+
+Controls
+--------
+
+Lynx            Keyboard                Joystick or CD32 pad, port 2
+-----------------------------------------------------------------
+Directions      Cursor keys             Directions
+A               Z or Ctrl               Fire / red
+B               X or left Alt           Second button / blue
+Option 1        F1                      Green
+Option 2        F2                      Yellow
+Pause           P
+
+Esc   leaves the game
+F5    resets the Lynx
+F9    full speed on and off
+
+
+Shell
+-----
+
+Lynx060 [FILE] <game> [BOOT <rom>] [RTG | AGA | WINDOW | OVERLAY]
+        [SCALE <n>] [PAL | NTSC] [COPPER | NOCOPPER]
+        [NOSOUND | PAULA | AHI] [ROTATE <how>] [FRAMES <n>] [FAST]
+
+FILE          The game. Without it the window opens.
+BOOT          The boot ROM, if it is not lynxboot.img next to the program.
+RTG           Full screen on the graphics card.
+AGA           Full screen on AGA.
+WINDOW        Window on the default public screen.
+OVERLAY       The same, scaled by the graphics card.
+SCALE         Size of the window: 1, 2, 3, 4, 6 or 8.
+PAL, NTSC     AGA mode.
+COPPER        Repeats the AGA lines with the copper.
+NOCOPPER      Doesn't.
+NOSOUND       No sound.
+PAULA, AHI    Sound output.
+ROTATE        auto, none, left or right.
+FRAMES        Stops after so many frames and prints how fast it went.
+FAST          As fast as it can, without sound. To measure speed.
+
+What you don't say is taken from the saved options.
+
+Examples:
+
+  Stack 65536
+  Lynx060 Games/Toki.lnx AGA
+  Lynx060 "Games/California Games.lnx" WINDOW SCALE 4 AHI
+
+
+Saved games
+-----------
+
+Some cartridges, most of them homebrew, have an EEPROM for high scores.
+It is kept in a file with the name of the game and .sav, next to the
+game, or next to the program if that disk can't be written to. All the
+types from 93C46 to 93C86 are supported. The header of the .lnx file has
+to say that the cartridge has one.
+
+
+Known limits
+------------
+
+- ComLynx (several consoles connected) is not emulated.
+- Klax, the most demanding game, may lose a little sound in RTG full
+  screen and in big windows. "Window (card scaled)" is the fastest.
+
+
+Contact
+-------
+
+Bugs and suggestions: Estrayk, estrayk33@gmail.com
+Please tell me which game, which options and which Amiga you use.
+
+Atari and Lynx are trademarks of their owners. This program has nothing
+to do with them.
+
+
+History
+-------
+
+0.3 (24.12.2026)
+- First public release.
