@@ -1,0 +1,52 @@
+# Lynx060
+
+An Atari Lynx emulator for the Amiga, written for the 68060.
+
+* The 65C02, Suzy (sprites, maths, collisions), the frequent I/O and the screen
+  conversions are 68060 assembler; the rest is C.
+* No MMU, no FPU. Everything goes through the system: Intuition, Picasso96,
+  audio.device, lowlevel.library.
+* Graphics cards (Picasso96) and AGA. Only what changed is sent to the screen.
+* A window on the Workbench too, on screens of any depth (8, 15, 16, 24 or 32
+  bits, or bitplanes), from 1x to 8x. If the card can scale by itself (Picasso96
+  PIP), the window can have any size at almost no cost.
+* Sound: each of the four Lynx channels has its own Paula channel; or AHI, 16 bit
+  stereo.
+* Palette changes down the screen, on graphics cards and on AGA (8 bitplanes).
+* Games played with the console upright are turned, and so is the joystick.
+
+## Needs
+
+68060, AmigaOS 3.0 or better, AGA or a Picasso96 graphics card, and the 512 byte
+boot ROM of the Lynx as `lynxboot.img` next to the program. Neither the ROM nor
+any game is included.
+
+## Use
+
+Start it from its icon for the options window, or shift-click a game. From the
+Shell:
+
+    Lynx060 [FILE] [BOOT rom] [AGA|RTG|WINDOW|OVERLAY] [SCALE n]
+            [PAL|NTSC] [COPPER] [NOSOUND|PAULA|AHI]
+            [ROTATE auto|none|left|right] [FRAMES n] [FAST]
+
+`COPPER` (AGA) repeats each line with the bitplane modulos, which halves the
+writes to chip memory. Esc leaves the game.
+
+`WINDOW` opens a window on the default public screen, `OVERLAY` one that the
+graphics card scales; `SCALE` is 1, 2, 3, 4, 6 or 8, less if it does not fit.
+
+## Upright games
+
+`ROTATE` or the window decide first, then the rotation byte of the `.lnx`
+header, then a list of known cartridges by CRC32 (many dumps leave that byte at
+zero).
+
+## Not there yet
+
+Cartridge EEPROM and ComLynx.
+
+## Building
+
+`amiga/build.sh` needs m68k-amigaos-gcc and vasmm68k_mot. `test/` compares the
+assembler with plain C under qemu-m68k.

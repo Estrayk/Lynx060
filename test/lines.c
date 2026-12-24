@@ -35,4 +35,4 @@ int main(void){ int i,k,f,err=0; static u8 src[300]; u32 pen[16]; static int cnt
  for(i=0;i<100000&&err<30;i++){ int n=r()%5,x=0,y=0,w=r()%5; u8 s[48] __attribute__((aligned(4))); u32 id=(r()&15)*0x11111111u; for(k=0;k<48;k++)s[k]=(r()&3)?r()&15:0; for(k=0;k<64;k++)A[k]=B[k]=r();
   if(w==0){c_put(s,A+4,n);suzy_put(s,B+4,n);} if(w==1){c_xor(s,A+4,n);suzy_xor(s,B+4,n);} if(w==2){c_mark(s,A+4,n,id);suzy_mark(s,B+4,n,id);} if(w==3){x=r()&7;x=c_coll(s,A+4,n,id,k=x);y=suzy_coll(s,B+4,n,id,k);} if(w==4){int a=r()%39,b=a+1+r()%(40-a);c_solid(s,A+4,a,b);suzy_solid(s,B+4,a,b);}
   if(x!=y||memcmp(A,B,64)){if(cnt[33+w]++<2){err++;printf("step2 %d n %d %d/%d\n",w,n,x,y);}} }
- puts(err?"MAL":"lineas: todo bien"); return err; }
+ puts(err?"lines: WRONG":"lines: all fine"); return err; }
