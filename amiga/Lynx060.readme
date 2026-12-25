@@ -2,11 +2,11 @@ Short:        Atari Lynx emulator, 68060, RTG and AGA
 Author:       Estrayk
 Uploader:     estrayk33@gmail.com
 Type:         misc/emu
-Version:      0.3
+Version:      1.0
 Architecture: m68k-amigaos >= 3.1.0
 Requires:     68060, AGA or P96, Lynx boot ROM (not included)
 
-Lynx060 0.3
+Lynx060 1.0
 ===========
 
 Lynx060 is an Atari Lynx emulator written from scratch for the Amiga and
@@ -219,5 +219,5 @@ Developed by Estrayk with the help of Claude (Anthropic).
 History
 -------
 
-0.3 (25.12.2026)
+1.0 (25.12.2026)
 - First public release.

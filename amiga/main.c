@@ -39,7 +39,7 @@
 #include "games.h"
 #include "shots.h"
 
-#define VERSION "0.3"
+#define VERSION "1.0"
 const char ver[] = "$VER: Lynx060 " VERSION " (25.12.2026)";
 unsigned long __stack = 65536;
 
