@@ -22,12 +22,14 @@ static UBYTE *load(const char *n, ULONG *z) { BPTR f = Open((STRPTR)n, MODE_OLDF
 static void script(int f) { static unsigned rnd = 1; static u8 dir; int k = f % 40; static const u8 d[] = { JOY_RIGHT, JOY_LEFT, JOY_DOWN, JOY_UP };
  rnd = rnd * 1103515245 + 12345; if (k == 0) L.joy |= f / 40 % 5 == 4 ? JOY_OPT1 : JOY_A; if (k == 8) L.joy &= ~(JOY_A | JOY_OPT1);
  if (f % 70 == 0) { L.joy &= ~dir; dir = d[(rnd >> 16) & 3]; L.joy |= dir; } }
+static char dir_[300]; static const u8 *file(const char *n, u32 *z) { char b[420]; ULONG k; const u8 *p; sprintf(b, "%s%s", dir_, n); p = load(b, &k); *z = k; return p; }
 int main(int c, char **v)
 {
 	ULONG a, b, i, n = c > 3 ? atoi(v[3]) : 1800, from = c > 4 ? atoi(v[4]) : 1200, t0 = 0, t, worst = 0, us; UBYTE *r, *g; u32 T0 = 0;
 	if (c > 5) inner = 0;
 	OpenDevice((STRPTR)"timer.device", UNIT_ECLOCK, (struct IORequest *)&treq, 0); TimerBase = treq.tr_node.io_Device;
 	r = load(v[1], &a); g = load(v[2], &b);
+	strcpy(dir_, v[2]); if (strrchr(dir_, '/')) strrchr(dir_, '/')[1] = 0; lynx_file = file;
 	if (!r || !g || !lynx_init(r, g, b, 22050, 2048)) { puts("no carga"); return 10; }
 	for (i = 0; i < n; i++) {
 		ULONG x; if (i == from) { t_suzy = t_aud = 0; t0 = tick(); T0 = L.T; L.stat_io = L.stat_slices = 0; }

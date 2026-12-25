@@ -35,6 +35,7 @@ struct audch {
 	s8 vol, out;
 	u8 fb, ctl, bk, cnt, misc;
 	u8 pad;
+	u32 t; int pos;         /* time and place up to which it has samples */
 };
 
 struct pallog { u8 line, reg, val, pad; };
@@ -60,6 +61,16 @@ struct lynx {
 	u32 mask0, mask1;       /* 180 */
 	s32 shift0, shift1;     /* 188 */
 	u16 counter; u8 shifter, serctl; /* 196 */
+	u8 iodir, iodat, rotation, pad; /* 200 */
+	u32 frame_t, line_t;    /* 204 start of the frame, ticks per line */
+	struct gamedrive {      /* 212 cartridge with an SD card */
+		u8 on, out, state, cmd; /* out: there is an answer to read */
+		u32 ready;      /* since when its next byte is there */
+		const u8 *file; u32 size, pos; /* the open file */
+		u32 left;       /* bytes of it still to read, then the tail */
+		u8 tail[4]; int ntail, tailp;
+		int n, need; u32 skip; u8 arg[128];
+	} gd;
 	/* the rest is only for C */
 	u32 wake;
 	struct timer tm[8];
@@ -68,16 +79,14 @@ struct lynx {
 	u8 pens[16];
 	/* video */
 	u16 dispadr, dispcur; u8 dispctl, pbkup;
-	u32 frame_t, line_t;    /* start of the frame, ticks per line */
 	u8 pal[32], pal0[32];   /* GREEN0-F, BLUERED0-F; now, and at the top of the frame */
 	struct pallog plog[PALLOG]; int nplog;
 	int frame_done; u32 frames;
 	/* UART */
 	u8 rxd, rx_ready, tx_busy, txd, rx_over; u32 tx_end;
-	u32 cartsize; u8 iodir, iodat, rotation;
+	u32 cartsize;
 	/* audio */
 	struct audch ch[4]; u8 atten[4], mpan, mstereo;
-	u32 aud_t;              /* time up to which samples exist */
 	u32 aud_step;           /* ticks per sample */
 	s8 *aud_buf[4]; int aud_pos, aud_max;
 	struct eeprom {         /* of the cartridge, 93C46 to 93C86 */
@@ -85,7 +94,8 @@ struct lynx {
 		u8 wen, out, changed, state;
 		s32 bits; u32 in, addr, size; /* size in bytes */
 		u8 data[2048];  /* words with the low byte first */
-	} ee; int (*ee_read)(int);
+	} ee; int (*io_next)(int);
+	u8 *cartmem; u32 cmask0; s32 cshift0; /* the cartridge as it was loaded */
 	u32 stat_events, stat_slices, stat_io, stat_sprites;
 };
 extern struct lynx L;
@@ -96,6 +106,15 @@ void lynx_reset(void);
 void eeprom_init(int type);     /* the byte of the .lnx header */
 void eeprom_reset(void);
 void eeprom_counter(int old, int now); /* the address counter of the cartridge */
+int  gd_init(void);
+void gd_reset(void);
+void gd_exit(void);
+void gd_write(int v, u32 t);
+int  gd_read(u32 t);
+#define gd_ready(t) (L.gd.out && (s32)((t) - L.gd.ready) > 0)
+/* set by the program: a file next to the game, for the GameDrive. The memory
+ * must stay until lynx_exit() */
+extern const u8 *(*lynx_file)(const char *name, u32 *size);
 void lynx_frame(void);          /* runs until the end of a Lynx frame */
 void lynx_audio_sync(void);     /* samples up to now */
 

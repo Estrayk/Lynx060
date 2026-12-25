@@ -15,6 +15,8 @@ An Atari Lynx emulator for the Amiga, written for the 68060.
 * Palette changes down the screen, on graphics cards and on AGA (8 bitplanes).
 * The EEPROM of the cartridges that have one (93C46 to 93C86), kept in a `.sav`
   file next to the game.
+* The SD card of the Lynx GameDrive cartridge, for demos that come as a `.lnx` and
+  a `.dat`: files are read (not written) from the drawer of the `.lnx`.
 * The window lists the games and shows pictures of them, read by the datatypes of
   the system from the drawer `Screenshots` (none are included).
 * Games played with the console upright are turned, and so is the joystick.

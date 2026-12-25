@@ -39,7 +39,7 @@
 #include "games.h"
 #include "shots.h"
 
-#define VERSION "1.0"
+#define VERSION "1.1"
 const char ver[] = "$VER: Lynx060 " VERSION " (25.12.2026)";
 unsigned long __stack = 65536;
 
@@ -685,6 +685,50 @@ static UBYTE *load(const char *n, ULONG *z)
 	Close(f); *z = s; return p;
 }
 
+/* Files that a program for the GameDrive reads. They stay in memory until the
+ * end of the game, so nothing waits for the disk; the one with the name of the
+ * game is read before it starts. */
+static struct { char name[108]; UBYTE *data; ULONG size; } sd[4]; static int nsd; static char sdmissing[160];
+
+static const u8 *sd_file(const char *name, u32 *size)
+{
+	struct Process *me = (struct Process *)FindTask(NULL); APTR w = me->pr_WindowPtr;
+	static char full[420]; int i, n; BPTR f; LONG s;
+	for (i = 0; i < 4; i++) if (sd[i].data && !stricmp(sd[i].name, name)) { *size = sd[i].size; return sd[i].data; }
+	if (strlen(name) >= sizeof sd[0].name) return 0;
+	n = (char *)PathPart((STRPTR)playing) - playing;
+	if (n >= (int)sizeof full) return 0;
+	memcpy(full, playing, n); full[n] = 0;
+	if (!AddPart((STRPTR)full, (STRPTR)name, sizeof full)) return 0;
+	me->pr_WindowPtr = (APTR)-1; f = Open((STRPTR)full, MODE_OLDFILE); me->pr_WindowPtr = w;
+	if (!f) { sprintf(sdmissing, "The program wanted a file that is not next to it:\n%s", name); return 0; }
+	i = nsd; nsd = (nsd + 1) & 3;           /* the oldest one makes room */
+	if (sd[i].data) { FreeVec(sd[i].data); sd[i].data = 0; }
+	Seek(f, 0, OFFSET_END); s = Seek(f, 0, OFFSET_BEGINNING);
+	if (s > 0 && (sd[i].data = AllocVec(s, MEMF_ANY))) {
+		if (Read(f, sd[i].data, s) != s) { FreeVec(sd[i].data); sd[i].data = 0; }
+	} else if (s > 0) sprintf(sdmissing, "Not enough memory for %s:\nit needs %ld KB in one piece.", name, (LONG)(s + 1023) / 1024);
+	Close(f);
+	if (!sd[i].data) return 0;
+	strcpy(sd[i].name, name); sd[i].size = s;
+	*size = s; return sd[i].data;
+}
+
+static void sd_start(void)
+{
+	char n[108]; int k; u32 size;
+	sdmissing[0] = 0; lynx_file = sd_file;
+	if (!L.gd.on) return;
+	strncpy(n, (char *)FilePart((STRPTR)playing), sizeof n - 1); n[sizeof n - 1] = 0; k = strlen(n);
+	if (k > 4 && n[k - 4] == '.') { strcpy(n + k - 4, ".dat"); sd_file(n, &size); sdmissing[0] = 0; }
+}
+
+static void sd_end(void)
+{
+	int i;
+	for (i = 0; i < 4; i++) if (sd[i].data) { FreeVec(sd[i].data); sd[i].data = 0; }
+}
+
 /* Upright games. Many dumps do not say so in their header, so they are known
  * by the CRC32 of the cartridge. */
 static int rotation(const UBYTE *g, ULONG n)
@@ -749,7 +793,7 @@ static int run_game(const char *path, ULONG limit)
 	clockrate = (GfxBase->DisplayFlags & PAL) ? 3546895 : 3579545;
 	if (!lynx_init(rom, game, b, cfg.sound == S_AHI ? AHIRATE : clockrate / PERIOD, 4096)) { fail("Not a Lynx game, or no memory."); goto out; }
 	L.aud_step = cfg.sound == S_AHI ? TICKS_PER_SEC / AHIRATE : (u32)((TICKS_PER_SEC / 100) * PERIOD / (clockrate / 100));
-	upright = rotation(game, b); playing = path; load_eeprom(path);
+	upright = rotation(game, b); playing = path; load_eeprom(path); sd_start();
 	free(game); game = 0;
 	if (cfg.sound && !open_audio()) {       /* the show goes on */
 		close_audio();
@@ -790,6 +834,8 @@ out:
 	close_display();
 	if (savefailed) fail("I couldn't save the EEPROM of the cartridge.");
 	if (L.ram) { lynx_exit(); memset(&L, 0, sizeof L); }
+	sd_end();
+	if (sdmissing[0]) { fail(sdmissing); sdmissing[0] = 0; }
 	if (rom) free(rom);
 	if (game) free(game);
 	return rc;

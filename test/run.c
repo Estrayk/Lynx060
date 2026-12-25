@@ -4,10 +4,12 @@
 #include <string.h>
 #include "../src/lynx.h"
 static u8 *load(const char*n,u32*z){ FILE*f=fopen(n,"rb"); u8*p; if(!f)return 0; fseek(f,0,2);*z=ftell(f);rewind(f);p=malloc(*z);if(fread(p,1,*z,f)!=*z)return 0;fclose(f);return p; }
+static char dir_[500]; static const u8 *file(const char*n,u32*z){ char b[700]; const u8*p; sprintf(b,"%s%s",dir_,n); p=load(b,z); fprintf(stderr,"open %s: %s\n",b,p?"ok":"no"); return p; }
 void script(int f){ static unsigned rnd=1; static u8 dir; rnd=rnd*1103515245+12345; int k=f%40; /* the same as st.cpp */
  if(k==0)L.joy|=f/40%5==4?JOY_OPT1:JOY_A; if(k==8)L.joy&=~(JOY_A|JOY_OPT1);
  if(f%70==0){static const u8 d[]={JOY_RIGHT,JOY_LEFT,JOY_DOWN,JOY_UP};L.joy&=~dir;dir=d[(rnd>>16)&3];L.joy|=dir;} }
 int main(int c,char**v){ u32 a,b; u8*r=load(v[1],&a),*g=load(v[2],&b); int i,N=atoi(v[3]),from=c>5?atoi(v[5]):0; FILE*o; FILE*w=c>6?fopen(v[6],"wb"):0; u32 t0=0; int maxlog=0,logf=0;
+ strcpy(dir_,v[2]); if(strrchr(dir_,'/'))strrchr(dir_,'/')[1]=0; lynx_file=file;
  if(!r||!g||!lynx_init(r,g,b,22050,4096)){puts("load");return 1;}
  for(i=0;i<N;i++){ script(i); if(i==from){L.stat_events=L.stat_slices=L.stat_io=L.stat_sprites=0;L.cpu.idleskip=0;t0=L.T;} L.aud_pos=0; lynx_frame(); if(L.nplog){logf++; if(L.nplog>maxlog)maxlog=L.nplog;}
   if(w){int j;for(j=0;j<L.aud_pos;j++){int m=(L.aud_buf[0][j]+L.aud_buf[1][j]+L.aud_buf[2][j]+L.aud_buf[3][j])*64;fputc(m,w);fputc(m>>8,w);}} }

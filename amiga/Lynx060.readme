@@ -2,11 +2,11 @@ Short:        Atari Lynx emulator, 68060, RTG and AGA
 Author:       Estrayk
 Uploader:     estrayk33@gmail.com
 Type:         misc/emu
-Version:      1.0
+Version:      1.1
 Architecture: m68k-amigaos >= 3.1.0
 Requires:     68060, AGA or P96, Lynx boot ROM (not included)
 
-Lynx060 1.0
+Lynx060 1.1
 ===========
 
 Lynx060 is an Atari Lynx emulator written from scratch for the Amiga and
@@ -32,6 +32,8 @@ Features
 - List of games: choose a drawer and play, with screenshots of the chosen
   game if you have them.
 - The EEPROM of the cartridges that have one is kept on disk.
+- Demos for the Lynx GameDrive cartridge, the ones that come with a .dat
+  file, work too.
 - Games run at the speed of the real Lynx, however fast the Amiga is.
 
 
@@ -198,6 +200,25 @@ types from 93C46 to 93C86 are supported. The header of the .lnx file has
 to say that the cartridge has one.
 
 
+Demos and programs for the GameDrive
+------------------------------------
+
+Some demos are made of two files, a .lnx and a .dat. They need the Lynx
+GameDrive, a cartridge with an SD card, and read music and pictures from
+it all the time. Lynx060 does the same with the files on your disk.
+
+Put both files in the same drawer, without changing their names, and play
+the .lnx as any other game. Nothing has to be set: the header of the .lnx
+file says that it needs the cartridge.
+
+The .dat file is read into memory before the demo starts, so you need as
+much free memory as its size, often from 5 to 10 MB. Programs can read
+files, but not write them or list drawers.
+
+Tested with Planet Techno, Unlit, Unknown Worlds and Unbound, all of them
+by New Generation.
+
+
 Known limits
 ------------
 
@@ -218,6 +239,11 @@ Developed by Estrayk with the help of Claude (Anthropic).
 
 History
 -------
+
+1.1 (25.12.2026)
+- Demos and programs for the Lynx GameDrive cartridge (.lnx and .dat).
+- Faster: waiting loops are also found after an interrupt, and each sound
+  channel is worked out only when it is needed.
 
 1.0 (25.12.2026)
 - First public release.

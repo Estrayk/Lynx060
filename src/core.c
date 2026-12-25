@@ -232,38 +232,49 @@ static void aud_render(struct audch *c, s8 *d, int n, u32 step)
 	c->left = left; c->out = out;
 }
 
-static void aud_sync(u32 t)
+/* Each channel is brought up to date by itself: programs that play samples
+ * write to one of them thousands of times per second. */
+static void aud_chan(struct audch *c, u32 t)
 {
-	int n, i; u32 st = L.aud_step;
-	if ((s32)(t - L.aud_t) < (s32)st) return;
-	n = (t - L.aud_t) / st;
-	L.aud_t += n * st;
-	if (n > L.aud_max - L.aud_pos) n = L.aud_max - L.aud_pos;
+	u32 st = L.aud_step, d = t - c->t; int n; s8 *b;
+	if ((s32)d < (s32)st) return;
+	if (d < 4 * st) { n = 1; d -= st; while (d >= st) { d -= st; n++; } c->t = t - d; }
+	else { n = d / st; c->t += n * st; }
+	if (n > L.aud_max - c->pos) n = L.aud_max - c->pos;
 	if (n <= 0) return;
+	b = L.aud_buf[c - L.ch] + c->pos; c->pos += n;
+	if (!c->period && n < 4) { int v = c->out; do *b++ = v; while (--n); return; }
 #ifdef BENCH
 	{ unsigned long a = bench_tick();
 #endif
-	for (i = 0; i < 4; i++) aud_render(&L.ch[i], L.aud_buf[i] + L.aud_pos, n, L.aud_step);
+	aud_render(c, b, n, st);
 #ifdef BENCH
 	bench_aud(a); }
 #endif
-	L.aud_pos += n;
+}
+
+static void aud_sync(u32 t)
+{
+	int i;
+	for (i = 0; i < 4; i++) aud_chan(&L.ch[i], t);
+	L.aud_pos = L.ch[0].pos;
 }
 void lynx_audio_sync(void) { aud_sync(L.T); }
 
 static void aud_write(int a, u8 v)
 {
 	struct audch *c;
-	aud_sync(now());
 	if (a >= 0x40) {
+		aud_sync(now());
 		if (a == 0x50) L.mstereo = v; else if (a == 0x44) L.mpan = v; else if (a < 0x44) L.atten[a & 3] = v;
 		return;
 	}
-	c = &L.ch[(a >> 3) & 3];
-	switch (a & 7) {
+	c = &L.ch[(a >> 3) & 3]; a &= 7;
+	if (a == 4 || a == 5) aud_sync(now()); else aud_chan(c, now());        /* those clock other channels too */
+	switch (a) {
 	case 0: c->vol = v; break;
 	case 1: c->fb = v; break;
-	case 2: c->out = v; break;
+	case 2: c->out = v; return;
 	case 3: c->lfsr = (c->lfsr & 0xf00) | v; break;
 	case 4: c->bk = v; aud_period(); break;
 	case 5: c->ctl = v; aud_period(); break;
@@ -307,8 +318,30 @@ static int cart_read(int bank)
  * select. The others keep the faster way. */
 static int read_ee(int a)
 {
-	int c = L.counter, v = L.ee_read(a);
+	int c = L.counter, v = L.io_next(a);
 	if (c != L.counter) eeprom_counter(c, L.counter);
+	return v;
+}
+
+/* The GameDrive answers in place of the cartridge while it has something to say */
+#if defined(SUZY_ASM) && !defined(IO_C)
+int lynx_read_gd(int a);        /* io_060.asm; the common cases of read_gd() */
+#else
+#define lynx_read_gd read_gd
+#endif
+int read_gd(int a)
+{
+	int c = L.counter, v = -1;
+	if (a == 0xfcb2 && L.gd.out && !(L.mapctl & 1)) {
+		u32 t = now();
+		if (gd_ready(t)) {
+			if (!L.strobe) L.counter = (c + 1) & 0x7ff;
+			L.cpu.cycles--;
+			v = gd_read(t);
+		}
+	}
+	if (v < 0) v = L.io_next(a);
+	if (L.ee.type && c != L.counter) eeprom_counter(c, L.counter);
 	return v;
 }
 
@@ -423,7 +456,8 @@ static void suzy_write(int a, u8 v)
 	case 0x90: L.busen = v; break;
 	case 0x91: L.sprgo = v; if (!(v & 1)) L.suzy_left = 0; break;
 	case 0x92: L.sprsys = v; break;
-	case 0xb2: case 0xb3: cart_write(); break;
+	case 0xb3: if (L.gd.on) gd_write(v, now()); /* fall through */
+	case 0xb2: cart_write(); break;
 	}
 }
 
@@ -470,12 +504,12 @@ static int mikey_read(int a)
 	case 0x86: return 0x80;
 	case 0x88: return 1;
 	case 0x8b: {
-		u8 r = 0; u32 line = (now() - L.frame_t) / L.line_t;
+		u8 r = 0; u32 since = now() - L.frame_t;
 		r |= (L.iodir & 1) ? L.iodat & 1 : 1;
 		r |= (L.iodir & 2) ? L.iodat & 2 : 0;
 		r |= (L.iodir & 4) ? L.iodat & 4 : 4;
-		r |= (L.iodir & 8) ? ((L.iodat & 8) && !(line >= 1 && line <= 3) ? 8 : 0) : 0;
-		r |= (L.iodir & 16) ? L.iodat & 16 : L.ee.type ? L.ee.out : 16;
+		r |= (L.iodir & 8) ? ((L.iodat & 8) && !(since >= L.line_t && since < 4 * L.line_t) ? 8 : 0) : 0;
+		r |= (L.iodir & 16) ? L.iodat & 16 : L.gd.on && gd_ready(now()) ? 16 : L.ee.type ? L.ee.out : L.gd.on ? 0 : 16;
 		return r; }
 	case 0x8c: uart_sync(now()); L.cpu.irq = L.irqf != 0; return (L.tx_busy ? 0 : 0xa0) | (L.rx_ready ? 0x40 : 0) | L.rx_over;
 	case 0x8d: uart_sync(now()); L.rx_ready = 0; return L.rxd;
@@ -549,7 +583,7 @@ void io_write(int a, int v)
 }
 
 #define OFF(f, o) typedef char off_##f[offsetof(struct lynx, f) == o ? 1 : -1]
-OFF(ram, 84); OFF(irqf, 104); OFF(joy, 108); OFF(sprsys, 110); OFF(signA, 112); OFF(strobe, 118); OFF(suzy_left, 120); OFF(sw, 124); OFF(cart, 172); OFF(mask0, 180); OFF(shift0, 188); OFF(counter, 196);
+OFF(ram, 84); OFF(irqf, 104); OFF(joy, 108); OFF(sprsys, 110); OFF(signA, 112); OFF(strobe, 118); OFF(suzy_left, 120); OFF(sw, 124); OFF(cart, 172); OFF(mask0, 180); OFF(shift0, 188); OFF(counter, 196); OFF(iodir, 200); OFF(frame_t, 204); OFF(gd, 212);
 
 /* ---- main loop -------------------------------------------------------------- */
 
@@ -576,6 +610,7 @@ void lynx_frame(void)
 {
 	memcpy(L.pal0, L.pal, 32); L.nplog = 0; L.dispcur = L.dispadr;
 	L.frame_done = 0;
+	{ int i; for (i = 0; i < 4; i++) L.ch[i].pos = L.aud_pos; }
 	while (!L.frame_done) {
 		s32 d = L.next_ev - L.T;
 		if (L.asleep) {
@@ -611,7 +646,7 @@ void lynx_reset(void)
 	memset(L.ram, 0, 65536 + 512);
 	memset(L.tm, 0, sizeof L.tm);
 	for (i = 0; i < 8; i++) L.tm[i].link = tlink[i];
-	L.T = L.frame_t = L.aud_t = 0; L.line_t = TICKS_PER_SEC / 60 / 105;
+	L.T = L.frame_t = 0; L.line_t = TICKS_PER_SEC / 60 / 105;
 	L.irqf = 0; L.asleep = 0; L.suzy_left = 0; L.sprgo = L.busen = L.sprsys = L.sysflags = 0;
 	memset(L.sw, 0, sizeof L.sw); memset(L.pens, 0, 16); suzy_set_pens(L.pens);
 	L.sw[0x28 >> 1] = 0x7f; L.sw[0x2a >> 1] = 0x7f;
@@ -630,7 +665,10 @@ void lynx_reset(void)
 #else
 	L.cpu.read = io_read; L.cpu.write = io_write;
 #endif
-	if (L.ee.type) { L.ee_read = (int (*)(int))L.cpu.read; L.cpu.read = (void *)read_ee; eeprom_reset(); }
+	L.cart = L.cartmem; L.mask0 = L.cmask0; L.shift0 = L.cshift0;
+	if (L.gd.on) { gd_reset(); L.io_next = (int (*)(int))L.cpu.read; L.cpu.read = L.ee.type ? (void *)read_gd : (void *)lynx_read_gd; }
+	else if (L.ee.type) { L.io_next = (int (*)(int))L.cpu.read; L.cpu.read = (void *)read_ee; }
+	if (L.ee.type) eeprom_reset();
 	L.cpu.s = 0x1ff; L.cpu.p = 0x34; L.cpu.pc = L.rom[0x1fc] | (L.rom[0x1fd] << 8);
 	cpu6502_setp(&L.cpu);
 	find_event(0);
@@ -638,20 +676,21 @@ void lynx_reset(void)
 
 int lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsamples)
 {
-	int i; u32 p0, p1;
+	int i, sd = 0; u32 p0, p1;
 	memset(&L, 0, sizeof L);
 	memcpy(L.rom, rom512, 512);
 	for (i = 1; i < 4096; i++) par12[i] = par12[i >> 1] ^ (i & 1);
 	if (size < 64 + 256) return 0;
 	if (!memcmp(lnx, "LYNX", 4)) {
-		p0 = lnx[4] | (lnx[5] << 8); p1 = lnx[6] | (lnx[7] << 8); L.rotation = lnx[58]; eeprom_init(lnx[60]);
+		p0 = lnx[4] | (lnx[5] << 8); p1 = lnx[6] | (lnx[7] << 8); L.rotation = lnx[58]; eeprom_init(lnx[60]); sd = lnx[60] & 0x40 && lnx[61] == 0;
 		lnx += 64; size -= 64;
 	} else { p1 = 0; for (p0 = 0x100; p0 < 0x800 && (p0 << 8) < size; p0 <<= 1); }
 	for (L.shift0 = 0; L.shift0 < 11 && (1u << L.shift0) < p0; L.shift0++);
 	for (L.shift1 = 0; L.shift1 < 11 && (1u << L.shift1) < p1; L.shift1++);
 	L.mask0 = p0 ? (256u << L.shift0) - 1 : 0; L.mask1 = p1 ? (256u << L.shift1) - 1 : 0;
 	L.cartsize = (L.mask0 ? L.mask0 + 1 : 0) + (L.mask1 ? L.mask1 + 1 : 0);
-	L.cart = malloc(L.cartsize + 4);
+	L.cart = L.cartmem = malloc(L.cartsize + 4); L.cmask0 = L.mask0; L.cshift0 = L.shift0;
+	if (sd && !gd_init()) return 0;
 	membase = malloc(2 * 65536 + 512);
 	if (!L.cart || !membase) return 0;
 	memset(L.cart, 0xff, L.cartsize);
@@ -667,5 +706,5 @@ int lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsample
 void lynx_exit(void)
 {
 	int i;
-	free(L.cart); free(membase); for (i = 0; i < 4; i++) free(L.aud_buf[i]);
+	free(L.cartmem); gd_exit(); free(membase); for (i = 0; i < 4; i++) free(L.aud_buf[i]);
 }

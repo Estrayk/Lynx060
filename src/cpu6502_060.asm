@@ -1841,6 +1841,17 @@ op_40:	move.l	RS(a6),d7		; RTI
 	lea	(a5,d7.l),a2
 	subq.l	#6,d6
 	moveq	#0,d7
+	ifeq	MEM_MODE-1
+	ifne	IDLE_SKIP
+	; Many programs wait in a loop for what the interrupt does; look for it now
+	tst.l	d6
+	ble.w	RESUME
+	tst.b	IRQ(a6)
+	bne.w	RESUME
+	clr.l	IDLED(a6)
+	bra.w	GO
+	endif
+	endif
 	moveq	#0,d0
 	move.b	(a2)+,d0
 	move.l	(a3,d0.l*4),a0
@@ -2259,6 +2270,18 @@ is3:	cmp.l	a1,a2
 	move.b	(a2),d0
 	move.b	(a0,d0.l),d7
 	ble.w	is6
+	ifeq	MEM_MODE-1		; LDA zp / INC A at the top: A is new every round
+	cmp.b	#1,d7
+	bne.w	is7
+	move.l	a2,d0
+	subq.l	#2,d0
+	cmp.l	d1,d0
+	bne.w	is6
+	cmp.b	#$a5,-2(a2)
+	bne.w	is6
+	bra.w	is4
+is7:
+	endif
 	cmp.b	#3,d7
 	bne.w	is4
 	move.b	2(a2),d0		; absolute operand: not I/O
@@ -2354,7 +2377,11 @@ ia1:	clr.l	IDLED(a6)
 ; Lengths of the opcodes allowed in the loop, -1 = branch, 0 = any other
 IDLELEN:
 	dc.b	0,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0
+	ifeq	MEM_MODE-1
+	dc.b	-1,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0
+	else
 	dc.b	-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+	endif
 	dc.b	0,0,0,0,2,0,0,0,0,2,0,0,3,0,0,0
 	dc.b	-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 	dc.b	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
