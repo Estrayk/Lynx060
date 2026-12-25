@@ -79,7 +79,7 @@ static void load_prefs(void)
 	while (FGets(f, (STRPTR)l, sizeof l - 1)) {
 		char *v = strchr(l, '='); if (!v) continue;
 		*v++ = 0; v[strcspn(v, "\n")] = 0; n = atoi(v);
-		if (!strcmp(l, "DISPLAY")) cfg.display = n >= 0 && n <= D_OVERLAY ? n : D_AUTO; else if (!strcmp(l, "COPPER")) cfg.copper = n & 1;
+		if (!strcmp(l, "DISPLAY")) cfg.display = n >= 0 && n <= D_OVERLAY ? n : D_AUTO;
 		else if (!strcmp(l, "NTSC")) cfg.ntsc = n & 1; else if (!strcmp(l, "ROTATE")) cfg.rotate = n & 3;
 		else if (!strcmp(l, "SOUND")) cfg.sound = n % 3; else if (!strcmp(l, "SCALE")) set_size(n);
 		else if (!strcmp(l, "GAME")) strncpy(cfg.game, v, sizeof cfg.game - 1);
@@ -90,15 +90,15 @@ static void load_prefs(void)
 
 static int save_prefs(void)
 {
-	BPTR f = Open((STRPTR)PREFS, MODE_NEWFILE); LONG a[8];
+	BPTR f = Open((STRPTR)PREFS, MODE_NEWFILE); LONG a[7];
 	if (!f) return 0;
-	a[0] = cfg.display; a[1] = cfg.copper; a[2] = cfg.ntsc; a[3] = cfg.rotate; a[4] = cfg.sound; a[5] = sizes[cfg.size]; a[6] = (LONG)cfg.game; a[7] = (LONG)cfg.drawer;
-	VFPrintf(f, (STRPTR)"DISPLAY=%ld\nCOPPER=%ld\nNTSC=%ld\nROTATE=%ld\nSOUND=%ld\nSCALE=%ld\nGAME=%s\nDRAWER=%s\n", a);
+	a[0] = cfg.display; a[1] = cfg.ntsc; a[2] = cfg.rotate; a[3] = cfg.sound; a[4] = sizes[cfg.size]; a[5] = (LONG)cfg.game; a[6] = (LONG)cfg.drawer;
+	VFPrintf(f, (STRPTR)"DISPLAY=%ld\nNTSC=%ld\nROTATE=%ld\nSOUND=%ld\nSCALE=%ld\nGAME=%s\nDRAWER=%s\n", a);
 	Close(f); return 1;
 }
 
-enum { A_FILE, A_BOOT, A_AGA, A_RTG, A_WINDOW, A_OVERLAY, A_SCALE, A_PAL, A_NTSC, A_COPPER, A_NOCOPPER, A_NOSOUND, A_PAULA, A_AHI, A_ROTATE, A_FRAMES, A_FAST, A_COUNT };
-#define TEMPLATE "FILE,BOOT/K,AGA/S,RTG/S,WINDOW/S,OVERLAY/S,SCALE/K/N,PAL/S,NTSC/S,COPPER/S,NOCOPPER/S,NOSOUND/S,PAULA/S,AHI/S,ROTATE/K,FRAMES/K/N,FAST/S"
+enum { A_FILE, A_BOOT, A_AGA, A_RTG, A_WINDOW, A_OVERLAY, A_SCALE, A_PAL, A_NTSC, A_NOCOPPER, A_NOSOUND, A_PAULA, A_AHI, A_ROTATE, A_FRAMES, A_FAST, A_COUNT };
+#define TEMPLATE "FILE,BOOT/K,AGA/S,RTG/S,WINDOW/S,OVERLAY/S,SCALE/K/N,PAL/S,NTSC/S,NOCOPPER/S,NOSOUND/S,PAULA/S,AHI/S,ROTATE/K,FRAMES/K/N,FAST/S"
 static LONG arg[A_COUNT];
 
 static struct timerequest treq;
@@ -810,7 +810,7 @@ static void default_drawer(void)
 	UnLock(l);
 }
 
-enum { G_DRAWER = 1, G_ASK, G_LIST, G_COUNT, G_DISPLAY, G_SIZE, G_COPPER, G_MODE, G_ROTATE, G_SOUND, G_PLAY, G_SAVE, G_QUIT };
+enum { G_DRAWER = 1, G_ASK, G_LIST, G_COUNT, G_DISPLAY, G_SIZE, G_MODE, G_ROTATE, G_SOUND, G_PLAY, G_SAVE, G_QUIT };
 
 #define NOAGA(d) ((d) != D_AUTO && (d) != D_AGA)
 
@@ -824,7 +824,7 @@ static int options(void)
 	static const char *size[] = { "1x", "2x", "3x", "4x", "6x", "8x", 0 };
 	static const char *rot[] = { "Automatic", "Never", "Left", "Right", 0 };
 	static char scanned[256]; static char count[40];
-	struct Screen *s = LockPubScreen(NULL); struct Window *w = 0; struct Gadget *list = 0, *g, *str, *glist, *gcount, *gcop, *gmode, *gsize; APTR vi = 0;
+	struct Screen *s = LockPubScreen(NULL); struct Window *w = 0; struct Gadget *list = 0, *g, *str, *glist, *gcount, *gmode, *gsize; APTR vi = 0;
 	struct NewGadget ng; int gap = s && s->Height < 256 ? 0 : 4, fw, fh, lw, bw, rh, x, y, top, bottom, left, res = -1, i, ww, lines, page, sel; ULONG secs = 0, mics = 0;
 	if (!s) return 0;
 	if (!GadToolsBase && !(GadToolsBase = OpenLibrary((STRPTR)"gadtools.library", 39))) goto out;
@@ -847,7 +847,6 @@ static int options(void)
 	ADD(CYCLE_KIND, G_DISPLAY, "Screen", x, bw, GTCY_Labels, (ULONG)disp, GTCY_Active, cfg.display); y += rh + gap;
 	gsize = ADD(CYCLE_KIND, G_SIZE, "Window size", x, bw, GTCY_Labels, (ULONG)size, GTCY_Active, cfg.size, GA_Disabled, cfg.display < D_WINDOW); y += rh + gap;
 	gmode = ADD(CYCLE_KIND, G_MODE, "AGA mode", x, bw, GTCY_Labels, (ULONG)mode, GTCY_Active, cfg.ntsc, GA_Disabled, NOAGA(cfg.display)); y += rh + gap;
-	gcop = ADD(CHECKBOX_KIND, G_COPPER, "AGA copper", x, 26, GTCB_Checked, cfg.copper, GTCB_Scaled, TRUE, GA_Disabled, NOAGA(cfg.display)); y += rh + gap;
 	ADD(CYCLE_KIND, G_ROTATE, "Turn screen", x, bw, GTCY_Labels, (ULONG)rot, GTCY_Active, cfg.rotate); y += rh + gap;
 	ADD(CYCLE_KIND, G_SOUND, "Sound", x, bw, GTCY_Labels, (ULONG)snd, GTCY_Active, cfg.sound); y += rh + 2 * gap;
 	/* the list goes down to the buttons; longer if the screen is high */
@@ -868,7 +867,7 @@ static int options(void)
 	w = OpenWindowTags(NULL, WA_PubScreen, (ULONG)s, WA_Title, (ULONG)"Lynx060 " VERSION " by Estrayk", WA_InnerWidth, ww, WA_InnerHeight, bottom,
 		WA_Left, (s->Width - ww) / 2, WA_Top, (s->Height - bottom) / 3, WA_Gadgets, (ULONG)list, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE,
 		WA_Activate, TRUE, WA_SmartRefresh, TRUE, WA_AutoAdjust, TRUE,
-		WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_REFRESHWINDOW | STRINGIDCMP | BUTTONIDCMP | CYCLEIDCMP | CHECKBOXIDCMP | LISTVIEWIDCMP, TAG_DONE);
+		WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_REFRESHWINDOW | STRINGIDCMP | BUTTONIDCMP | CYCLEIDCMP | LISTVIEWIDCMP, TAG_DONE);
 	if (!w) goto out;
 	GT_RefreshWindow(w, NULL);
 	while (res < 0) {
@@ -899,12 +898,10 @@ static int options(void)
 			case G_ASK: scan = ask_drawer(w); break;
 			case G_DISPLAY: cfg.display = c;
 				GT_SetGadgetAttrs(gsize, w, NULL, GA_Disabled, c < D_WINDOW, TAG_DONE);
-				GT_SetGadgetAttrs(gmode, w, NULL, GA_Disabled, NOAGA(c), TAG_DONE);
-				GT_SetGadgetAttrs(gcop, w, NULL, GA_Disabled, NOAGA(c), TAG_DONE); break;
+				GT_SetGadgetAttrs(gmode, w, NULL, GA_Disabled, NOAGA(c), TAG_DONE); break;
 			case G_SIZE: cfg.size = c; break;
 			case G_MODE: cfg.ntsc = c; break;
 			case G_ROTATE: cfg.rotate = c; break;
-			case G_COPPER: cfg.copper = (gcop->Flags & GFLG_SELECTED) != 0; break;
 			case G_SOUND: cfg.sound = c; break;
 			case G_QUIT: res = 0; break;
 			}
@@ -948,7 +945,6 @@ int main(int argc, char **argv)
 	if (arg[A_SCALE]) set_size(*(LONG *)arg[A_SCALE]);
 	if (arg[A_PAL]) cfg.ntsc = 0;
 	if (arg[A_NTSC]) cfg.ntsc = 1;
-	if (arg[A_COPPER]) cfg.copper = 1;
 	if (arg[A_NOCOPPER]) cfg.copper = 0;
 	if (arg[A_NOSOUND]) cfg.sound = S_OFF;
 	if (arg[A_PAULA]) cfg.sound = S_PAULA;

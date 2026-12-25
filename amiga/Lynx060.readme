@@ -84,8 +84,6 @@ Screen        Automatic: RTG if there is a P96 mode for it, or else AGA.
               If the card can't do it, the other window opens.
 Window size   1x, 2x, 3x, 4x, 6x or 8x, less if it doesn't fit.
 AGA mode      PAL or NTSC.
-AGA copper    The copper repeats the lines, so that half as much has to be
-              written to chip memory. On by default.
 Turn screen   Automatic: turns the games that need it.
               Never, Left, Right: for a game that is not recognized.
 Sound         Off, Paula or AHI. AHI uses the mode of Unit 0 in the AHI
@@ -125,7 +123,7 @@ Shell
 -----
 
 Lynx060 [FILE] <game> [BOOT <rom>] [RTG | AGA | WINDOW | OVERLAY]
-        [SCALE <n>] [PAL | NTSC] [COPPER | NOCOPPER]
+        [SCALE <n>] [PAL | NTSC] [NOCOPPER]
         [NOSOUND | PAULA | AHI] [ROTATE <how>] [FRAMES <n>] [FAST]
 
 FILE          The game. Without it the window opens.
@@ -136,8 +134,9 @@ WINDOW        Window on the default public screen.
 OVERLAY       The same, scaled by the graphics card.
 SCALE         Size of the window: 1, 2, 3, 4, 6 or 8.
 PAL, NTSC     AGA mode.
-COPPER        Repeats the AGA lines with the copper.
-NOCOPPER      Doesn't.
+NOCOPPER      On AGA the copper repeats the lines, so only half as much has to
+              be written to chip memory. This turns that off, in case the
+              picture is wrong on your Amiga.
 NOSOUND       No sound.
 PAULA, AHI    Sound output.
 ROTATE        auto, none, left or right.
