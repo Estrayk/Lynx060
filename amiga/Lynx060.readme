@@ -240,10 +240,10 @@ Developed by Estrayk with the help of Claude (Anthropic).
 History
 -------
 
-1.1 (25.12.2026)
+1.1
 - Demos and programs for the Lynx GameDrive cartridge (.lnx and .dat).
 - Faster: waiting loops are also found after an interrupt, and each sound
   channel is worked out only when it is needed.
 
-1.0 (25.12.2026)
+1.0
 - First public release.
