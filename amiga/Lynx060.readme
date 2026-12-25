@@ -29,7 +29,8 @@ Features
   Football...) are turned, and so are the joystick directions.
 - Paula sound, one voice for each of the four Lynx channels, or AHI in
   16-bit stereo.
-- List of games: choose a drawer and play.
+- List of games: choose a drawer and play, with screenshots of the chosen
+  game if you have them.
 - The EEPROM of the cartridges that have one is kept on disk.
 - Games run at the speed of the real Lynx, however fast the Amiga is.
 
@@ -150,6 +151,25 @@ Examples:
   Stack 65536
   Lynx060 Games/Toki.lnx AGA
   Lynx060 "Games/California Games.lnx" WINDOW SCALE 4 AHI
+
+
+Screenshots
+-----------
+
+The window can show pictures of the chosen game. None are included: put
+yours in a drawer called Screenshots, next to the program. Any format that
+has a datatype in your system will do: IFF, PNG, JPEG, GIF...
+
+They are found by the name of the game. All of these belong to Klax.lnx:
+
+  Screenshots/Klax.png
+  Screenshots/Klax 1.jpg
+  Screenshots/Klax_02.gif
+  Screenshots/Klax/anything
+
+Upper and lower case, spaces, punctuation and what is in brackets don't
+matter. If a game has several, they change every two seconds. On screens
+with few colours they are drawn with the ones of your Workbench.
 
 
 Saved games

@@ -37,6 +37,7 @@
 #include "window.h"
 #include "ahi.h"
 #include "games.h"
+#include "shots.h"
 
 #define VERSION "0.3"
 const char ver[] = "$VER: Lynx060 " VERSION " (25.12.2026)";
@@ -830,9 +831,10 @@ static int options(void)
 	static const char *snd[] = { "Off", "Paula", "AHI", 0 };
 	static const char *size[] = { "1x", "2x", "3x", "4x", "6x", "8x", 0 };
 	static const char *rot[] = { "Automatic", "Never", "Left", "Right", 0 };
+	static struct TextAttr topaz = { (STRPTR)"topaz.font", 8, 0, 0 };
 	static char scanned[256]; static char count[40];
 	struct Screen *s = LockPubScreen(NULL); struct Window *w = 0; struct Gadget *list = 0, *g, *str, *glist, *gcount, *gmode, *gsize; APTR vi = 0;
-	struct NewGadget ng; int gap = s && s->Height < 256 ? 0 : 4, fw, fh, lw, bw, rh, x, y, top, bottom, left, res = -1, i, ww, lines, page, sel; ULONG secs = 0, mics = 0;
+	struct NewGadget ng = { 0 }; int small = s && s->Height < 400, gap = small ? 1 : 4, fw, fh, th, lw, bw, rh, x, y, top, bottom, left, res = -1, i, ww, lines, page, sel, sx, sy, sh; ULONG secs = 0, mics = 0;
 	if (!s) return 0;
 	if (!GadToolsBase && !(GadToolsBase = OpenLibrary((STRPTR)"gadtools.library", 39))) goto out;
 	if (!(vi = GetVisualInfo(s, TAG_DONE)) || !(g = CreateContext(&list))) goto out;
@@ -841,15 +843,18 @@ static int options(void)
 	if ((sel = games_find(cfg.game)) < 0 && ngames) sel = 0;
 #define COUNT() sprintf(count, ngames == 1 ? "%d game" : "%d games", ngames)
 	COUNT();
-	fw = s->RastPort.Font->tf_XSize; fh = s->RastPort.Font->tf_YSize; rh = fh + 6;
+	fw = s->RastPort.Font->tf_XSize; th = fh = s->RastPort.Font->tf_YSize;
+	/* a low screen with a big font: the one of the ROM leaves more room */
+	if (small && fh > 9) { fw = fh = 8; ng.ng_TextAttr = &topaz; } else ng.ng_TextAttr = s->Font;
+	rh = fh + 6;
 	lw = 12 * fw; bw = 25 * fw; left = 34 * fw; ww = 8 + left + 8 + lw + bw + 8;
 	if (ww + s->WBorLeft + s->WBorRight > s->Width) { left -= ww + s->WBorLeft + s->WBorRight - s->Width; ww = 8 + left + 8 + lw + bw + 8; }
-	memset(&ng, 0, sizeof ng); ng.ng_VisualInfo = vi; ng.ng_TextAttr = s->Font; ng.ng_Height = rh; ng.ng_Flags = PLACETEXT_LEFT;
+	ng.ng_VisualInfo = vi; ng.ng_Height = rh; ng.ng_Flags = PLACETEXT_LEFT;
 #define ADD(kind, id, label, xx, wd, ...) (ng.ng_GadgetID = id, ng.ng_GadgetText = (STRPTR)(label), ng.ng_LeftEdge = (xx), ng.ng_TopEdge = y, ng.ng_Width = (wd), g = CreateGadget(kind, g, &ng, __VA_ARGS__, TAG_DONE))
-	y = s->WBorTop + fh + 1 + 6; x = s->WBorLeft + 8;
+	y = s->WBorTop + th + 1 + (small ? 4 : 6); x = s->WBorLeft + 8;
 	str = ADD(STRING_KIND, G_DRAWER, "Drawer", x + 7 * fw + 4, ww - 16 - 7 * fw - 4 - 5 * fw, GTST_String, (ULONG)cfg.drawer, GTST_MaxChars, 250);
 	ng.ng_Flags = PLACETEXT_IN; ADD(BUTTON_KIND, G_ASK, "...", x + ww - 16 - 4 * fw, 4 * fw, GT_Underscore, '_'); ng.ng_Flags = PLACETEXT_LEFT;
-	y += rh + 2 + gap; top = y;
+	y += rh + 3 + gap; top = y;
 	x += left + 8 + lw;
 	ADD(CYCLE_KIND, G_DISPLAY, "Screen", x, bw, GTCY_Labels, (ULONG)disp, GTCY_Active, cfg.display); y += rh + gap;
 	gsize = ADD(CYCLE_KIND, G_SIZE, "Window size", x, bw, GTCY_Labels, (ULONG)size, GTCY_Active, cfg.size, GA_Disabled, cfg.display < D_WINDOW); y += rh + gap;
@@ -857,12 +862,15 @@ static int options(void)
 	ADD(CYCLE_KIND, G_ROTATE, "Turn screen", x, bw, GTCY_Labels, (ULONG)rot, GTCY_Active, cfg.rotate); y += rh + gap;
 	ADD(CYCLE_KIND, G_SOUND, "Sound", x, bw, GTCY_Labels, (ULONG)snd, GTCY_Active, cfg.sound); y += rh + 2 * gap;
 	/* the list goes down to the buttons; longer if the screen is high */
-	bottom = y + rh;
-	if (s->Height >= 400 && bottom < top + 20 * (fh + 1) + 4) bottom = top + 20 * (fh + 1) + 4;
-	y = bottom - 2 * rh - 8;
+	bottom = y + rh; sy = y;
+	/* a low screen: as high as it can be, for the pictures */
+	if (small) { i = s->Height - s->BarHeight - 1 - s->WBorBottom - 5; if (i > bottom) bottom = i; }
+	if (!small && bottom < top + 22 * (fh + 1) + 4) bottom = top + 22 * (fh + 1) + 4;
+	y = bottom - 2 * rh - (small ? 2 : 8);
 	gcount = 0;
 	if (y > ng.ng_TopEdge + rh) gcount = ADD(TEXT_KIND, G_COUNT, "Found", x, bw, GTTX_Text, (ULONG)count);
-	y = bottom - rh; ng.ng_Flags = PLACETEXT_IN; i = (lw + bw - 16) / 3; x -= lw;
+	sh = y - (small ? 2 : 6) - sy;
+	y = bottom - rh; ng.ng_Flags = PLACETEXT_IN; i = (lw + bw - 16) / 3; x -= lw; sx = x;
 	ADD(BUTTON_KIND, G_PLAY, "_Play", x, i, GT_Underscore, '_');
 	ADD(BUTTON_KIND, G_SAVE, "_Save", x + i + 8, i, GT_Underscore, '_');
 	ADD(BUTTON_KIND, G_QUIT, "_Quit", x + 2 * i + 16, i, GT_Underscore, '_');
@@ -870,16 +878,19 @@ static int options(void)
 	glist = ADD(LISTVIEW_KIND, G_LIST, NULL, s->WBorLeft + 8, left, GTLV_Labels, (ULONG)&games, GTLV_ShowSelected, NULL,
 		GTLV_Selected, sel < 0 ? ~0 : sel, GTLV_MakeVisible, sel < 0 ? 0 : sel, GTLV_ScrollWidth, 18);
 	if (!g) goto out;
-	bottom += 8 - (s->WBorTop + fh + 1);
+	bottom += (small ? 4 : 8) - (s->WBorTop + th + 1);
 	w = OpenWindowTags(NULL, WA_PubScreen, (ULONG)s, WA_Title, (ULONG)"Lynx060 " VERSION " by Estrayk", WA_InnerWidth, ww, WA_InnerHeight, bottom,
-		WA_Left, (s->Width - ww) / 2, WA_Top, (s->Height - bottom) / 3, WA_Gadgets, (ULONG)list, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE,
+		WA_Left, (s->Width - ww) / 2, WA_Top, small ? s->BarHeight + 1 : (s->Height - bottom) / 3, WA_Gadgets, (ULONG)list, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE,
 		WA_Activate, TRUE, WA_SmartRefresh, TRUE, WA_AutoAdjust, TRUE,
 		WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_REFRESHWINDOW | STRINGIDCMP | BUTTONIDCMP | CYCLEIDCMP | LISTVIEWIDCMP, TAG_DONE);
 	if (!w) goto out;
 	GT_RefreshWindow(w, NULL);
+	shots_open(w, sx, sy, lw + bw, sh);     /* between the options and the number of games */
 	while (res < 0) {
 		struct IntuiMessage *m;
-		if (Wait((1L << w->UserPort->mp_SigBit) | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) res = 0;
+		shots_game(games_at(sel) ? games_at(sel)->node.ln_Name : 0);
+		if (Wait((1L << w->UserPort->mp_SigBit) | shots_signals() | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) res = 0;
+		shots_tick();
 		while (res < 0 && (m = GT_GetIMsg(w->UserPort))) {
 			ULONG cl = m->Class, ms = m->Seconds, mm = m->Micros; int c = m->Code, q = m->Qualifier, id = 0, scan = 0, to = -1;
 			if (cl == IDCMP_GADGETUP) id = ((struct Gadget *)m->IAddress)->GadgetID;
@@ -928,6 +939,7 @@ static int options(void)
 		}
 	}
 out:
+	shots_close();
 	if (w) CloseWindow(w);
 	if (list) FreeGadgets(list);
 	if (vi) FreeVisualInfo(vi);
