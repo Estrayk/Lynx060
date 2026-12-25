@@ -48,6 +48,10 @@ graphics card scales; `SCALE` is 1, 2, 3, 4, 6 or 8, less if it does not fit.
 header, then a list of known cartridges by CRC32 (many dumps leave that byte at
 zero).
 
+## License and credits
+
+Freeware, (c) 2026 Estrayk. Developed with the help of Claude (Anthropic).
+
 ## Not there yet
 
 ComLynx.

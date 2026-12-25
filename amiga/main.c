@@ -39,7 +39,7 @@
 #include "games.h"
 
 #define VERSION "0.3"
-const char ver[] = "$VER: Lynx060 " VERSION " (24.12.2026)";
+const char ver[] = "$VER: Lynx060 " VERSION " (25.12.2026)";
 unsigned long __stack = 65536;
 
 struct Library *P96Base, *LowLevelBase, *AslBase, *GadToolsBase;
