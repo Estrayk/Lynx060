@@ -27,8 +27,8 @@ Features
 - Colour changes down the screen, on RTG and on AGA.
 - Games that are played with the console upright (Klax, Gauntlet, NFL
   Football...) are turned, and so are the joystick directions.
-- Paula sound, one voice for each of the four Lynx channels, or AHI in
-  16-bit stereo.
+- Paula sound, one voice for each of the four Lynx channels, or AHI with
+  the stereo of the Lynx II.
 - List of games: choose a drawer and play, with screenshots of the chosen
   game if you have them.
 - The EEPROM of the cartridges that have one is kept on disk.
@@ -151,6 +151,22 @@ Examples:
   Stack 65536
   Lynx060 Games/Toki.lnx AGA
   Lynx060 "Games/California Games.lnx" WINDOW SCALE 4 AHI
+
+
+Stereo
+------
+
+The Lynx II has stereo sound on its headphones, and a game can set how
+loud each channel is on the left and on the right. Few games use it; Klax
+is the best example.
+
+AHI           The real thing: every channel is heard where the game puts it,
+              and in the centre if the game doesn't say.
+Paula         Each channel has its own voice, and the voices of Paula have a
+              fixed side: two on the left and two on the right. The volume
+              is right, but a sound doesn't move from side to side.
+
+For Klax, Robotron 2084, Dirty Larry or Battle Wheels, choose AHI.
 
 
 Screenshots
