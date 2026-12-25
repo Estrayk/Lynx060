@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""mkicon.py icon.png Lynx060.info [preview.png | -drawer]
+"""mkicon.py icon.png Lynx060.info [preview.png | -drawer | -project tool]
 
 -drawer: the icon of a drawer instead of a program.
+-project: the icon of a document, opened with that tool.
 
 Makes the program icon: 256 colours for AmigaOS 3.5 or better, and the classic
 image in four colours for the rest. The selected one is a bit brighter."""
@@ -23,10 +24,11 @@ def planar(a):
         for k in (0, 1): pl[k] += (bits[k] << (row * 8 - W)).to_bytes(row, 'big')
     return bytes(pl[0] + pl[1])
 o = struct.pack('>HH', 0xe310, 1) + struct.pack('>IhhhhHHHIIIiIHI', 0, 0, 0, W, H + 1, 6, 3, 1, 1, 1, 0, 0, 0, 0, 1)
-drawer = '-drawer' in sys.argv
-o += struct.pack('>BBIIiiIII', 2 if drawer else 3, 0, 0, 0, -0x80000000, -0x80000000, int(drawer), 0, 0 if drawer else 65536)      # stack of the program
+drawer = '-drawer' in sys.argv; tool = sys.argv[4].encode('latin1') + b'\0' if '-project' in sys.argv else b''
+o += struct.pack('>BBIIiiIII', 2 if drawer else 4 if tool else 3, 0, int(tool != b''), 0, -0x80000000, -0x80000000, int(drawer), 0, 0 if drawer else 8192 if tool else 65536)      # stack of the program
 if drawer: o += struct.pack('>hhhhBBIIIIIIIhhHHHii', 80, 60, 340, 160, 255, 255, 0, 0x240027f, 0, 0, 0, 0, 0, 90, 40, 65535, 65535, 1, 0, 0)
 for i in imgs: o += struct.pack('>hhhhhIBBI', 0, 0, W, H, 2, 1, 3, 0, 0) + planar(i)
+if tool: o += struct.pack('>I', len(tool)) + tool
 if drawer: o += struct.pack('>IH', 0, 0)         # what to show: the usual
 def ch(n, b): return n + struct.pack('>I', len(b)) + b + (b'\0' if len(b) & 1 else b'')
 c = [coloured(i) for i in imgs]
@@ -34,7 +36,7 @@ body = ch(b'FACE', struct.pack('>BBBBH', W - 1, H - 1, 0, 0, max(len(p) for p, _
 for p, px in c: body += ch(b'IMAG', struct.pack('>BBBBBBHH', 0, len(p) // 3 - 1, 3, 0, 0, 8, len(px) - 1, len(p) - 1) + px + p)
 o += b'FORM' + struct.pack('>I', len(body) + 4) + b'ICON' + body
 open(sys.argv[2], 'wb').write(o)
-if len(sys.argv) > 3 and not drawer:
+if len(sys.argv) > 3 and not drawer and not tool:
     v = Image.new('RGB', (W * 10, H * 5), (170,) * 3)
     for k, i in enumerate(imgs): b = i.resize((W * 5, H * 5), 0); v.paste(b, (k * W * 5, 0), b.split()[3])
     v.save(sys.argv[3])
