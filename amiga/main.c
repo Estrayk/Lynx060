@@ -604,14 +604,20 @@ static void play(void)
 
 /* ---- controls ---------------------------------------------------------------- */
 
-static u8 keys; static int quit, paused, speed;
+static u8 keys, held[8]; static int quit, paused, speed;
 
 static void key(int c, int down)
 {
 	static const u8 map[][2] = { { 0x4c, JOY_UP }, { 0x4d, JOY_DOWN }, { 0x4e, JOY_RIGHT }, { 0x4f, JOY_LEFT },
-		{ 0x31, JOY_A }, { 0x32, JOY_B }, { 0x63, JOY_A }, { 0x64, JOY_B }, { 0x50, JOY_OPT1 }, { 0x51, JOY_OPT2 } };
-	unsigned i;
-	for (i = 0; i < sizeof map / 2; i++) if (map[i][0] == c) { if (down) keys |= map[i][1]; else keys &= ~map[i][1]; }
+		{ 0x31, JOY_A }, { 0x32, JOY_B }, { 0x40, JOY_A }, { 0x63, JOY_A }, { 0x64, JOY_B }, { 0x50, JOY_OPT1 }, { 0x51, JOY_OPT2 } };
+	unsigned i, k;
+	/* Some keyboard adapters send press and release at once: a key counts
+	 * for some frames at least, or the game would not see it. */
+	for (i = 0; i < sizeof map / 2; i++) if (map[i][0] == c) {
+		if (!down) { keys &= ~map[i][1]; continue; }
+		keys |= map[i][1];
+		for (k = 0; k < 8; k++) if (map[i][1] >> k & 1) held[k] = 3;
+	}
 	if (c == 0x19) { if (down) L.switches |= 1; else L.switches &= ~1; }   /* P: the Lynx' own pause */
 	if (!down) return;
 	if (c == 0x45) quit = 1;
@@ -639,17 +645,18 @@ static u8 turn_joy(u8 j)
 
 static void input(void)
 {
-	struct IntuiMessage *m; u8 j;
+	struct IntuiMessage *m; u8 j; int k;
 	while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
 		ULONG cl = m->Class; int c = m->Code;
 		ReplyMsg((struct Message *)m);
 		if (cl == IDCMP_RAWKEY) key(c & 0x7f, !(c & 0x80));
 		else if (cl == IDCMP_CLOSEWINDOW) quit = 1;
 		else if (cl == IDCMP_REFRESHWINDOW) ww_refresh();
-		else if (cl == IDCMP_INACTIVEWINDOW) { paused = !windowed; keys = 0; }
+		else if (cl == IDCMP_INACTIVEWINDOW) { paused = !windowed; keys = 0; memset(held, 0, sizeof held); }
 		else if (cl == IDCMP_ACTIVEWINDOW) { paused = 0; if (!windowed) repaint = 1; }
 	}
 	j = keys;
+	for (k = 0; k < 8; k++) if (held[k]) { held[k]--; j |= 1 << k; }
 	if (LowLevelBase) {
 		ULONG p = ReadJoyPort(1);
 		if ((p & JP_TYPE_MASK) == JP_TYPE_JOYSTK || (p & JP_TYPE_MASK) == JP_TYPE_GAMECTLR) {
@@ -734,7 +741,7 @@ static int save_eeprom(void)
 static int run_game(const char *path, ULONG limit)
 {
 	UBYTE *rom, *game = 0; ULONG a = 0, b = 0, n = 0, t0, t, busyt = 0; int rc = 20, skip = 0, tosave = 0;
-	quit = paused = speed = 0; keys = 0; drawn = lines = underruns = 0;
+	quit = paused = speed = 0; keys = 0; memset(held, 0, sizeof held); drawn = lines = underruns = 0;
 	rom = load(arg[A_BOOT] ? (char *)arg[A_BOOT] : "PROGDIR:lynxboot.img", &a);
 	if (!rom || a != 512) { fail("I need the Lynx boot ROM: lynxboot.img, 512 bytes,\nnext to the program."); goto out; }
 	if (!(game = load(path, &b))) { fail("Can't read the game."); goto out; }
