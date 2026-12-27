@@ -46,6 +46,9 @@ Everything has been developed and tested on a real Amiga 1200 with:
 - Trinity 1260 (68060)
 - ATI Radeon 9250 PCI
 
+A friend has also tried it on an AmigaOne X5000 with AmigaOS 4, with a
+monitor of 1920 x 1080, and it works.
+
 
 Requirements
 ------------
