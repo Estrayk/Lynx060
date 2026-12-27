@@ -2,11 +2,11 @@ Short:        Atari Lynx emulator, 68060, RTG and AGA
 Author:       Estrayk
 Uploader:     estrayk33@gmail.com
 Type:         misc/emu
-Version:      1.3
+Version:      1.4
 Architecture: m68k-amigaos >= 3.1.0
 Requires:     68060, AGA or P96, Lynx boot ROM (not included)
 
-Lynx060 1.3
+Lynx060 1.4
 ===========
 
 Lynx060 is an Atari Lynx emulator written from scratch for the Amiga and
@@ -249,6 +249,18 @@ Many thanks to Kikems, beta tester on an AmigaOne X5000.
 
 History
 -------
+
+1.4
+- Sound, compared game by game with the behaviour of the console:
+  - The filter of the console's output is there now: the sound was too
+    sharp.
+  - Games recognise a Lynx II, so those that ask for it use its volume
+    and stereo registers (Conquest of Zow was too loud).
+  - Very fast channels were frozen (California Games, Chip's Challenge,
+    Gates of Zendocon, Warbirds, Electrocop...).
+  - Changes to the counter of a channel were ignored (S.T.U.N. Runner,
+    Ninja Gaiden III, Steel Talons, Krazy Ace Golf).
+  - One shot sounds, and fewer false tones in the high notes.
 
 1.3
 - Graphics cards without 320 x 240, with a wide monitor: the picture was

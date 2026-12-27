@@ -188,108 +188,170 @@ static void pal_write(int r, u8 v)
 
 /* ---- audio ------------------------------------------------------------- */
 
+/* Each channel is a counter that shifts a register of 12 bits every time it runs out;
+ * the bit that enters says if the volume is added or taken away. The time of each
+ * shift is exact. A sample is the average of the level while it lasts, so what
+ * changes faster than the samples doesn't come back as a false tone.
+ *
+ * Each channel is brought up to date by itself: programs that play samples write to
+ * one of them thousands of times per second. */
 static u8 par12[4096];
 
-static void aud_period(void)
+#define FAST 64                 /* a shift every 64 ticks is 250 kHz */
+/* Faster than that, 16 shifts at once: where they lead and how many went up less how
+ * many down. A table for each feedback in use */
+#define FASTS 4
+static struct fast { u16 taps, used; u16 to[4096]; s8 sum[4096]; } *fasts[FASTS];
+static u16 fastclock;
+static struct fast *fast_table(int taps)
 {
-	int i; u32 sp, per;
-	tnext(7, L.T, &sp);
-	for (i = 0; i < 4; i++) {
-		struct audch *c = &L.ch[i];
-		if (!(c->ctl & 8) || !(c->ctl & 0x10)) per = 0;
-		else if ((c->ctl & 7) == 7) per = sp >= FAR_AWAY >> 8 ? 0 : sp * (c->bk + 1);
-		else per = (c->bk + 1) << (4 + (c->ctl & 7));
-		sp = per ? per : FAR_AWAY;
-		if (per < 64) per = 0;          /* above 250 kHz: a constant level */
-		if (per != c->period) { if (!c->period || c->left > (s32)per) c->left = per; c->period = per; }
+	static u16 half[4096]; static s8 hsum[4096]; struct fast *f; int i, k, old = 0;
+	for (i = 0; i < FASTS && fasts[i]; i++) if (fasts[i]->taps == taps) { fasts[i]->used = ++fastclock; return fasts[i]; }
+	if (i < FASTS && (fasts[i] = malloc(sizeof *f))) old = i;
+	else { if (!fasts[0]) return 0; for (k = i = 0; i < FASTS && fasts[i]; i++) if ((u16)(fastclock - fasts[i]->used) >= k) { k = (u16)(fastclock - fasts[i]->used); old = i; } }
+	f = fasts[old]; f->taps = taps; f->used = ++fastclock;
+	for (i = 0; i < 4096; i++) { int in = par12[i & taps] ^ 1; f->to[i] = ((i << 1) & 0xffe) | in; f->sum[i] = in ? 1 : -1; }
+	for (k = 0; k < 4; k++) {       /* 2, 4, 8, 16 */
+		memcpy(half, f->to, sizeof half); memcpy(hsum, f->sum, sizeof hsum);
+		for (i = 0; i < 4096; i++) { int m = half[i]; f->to[i] = half[m]; f->sum[i] = hsum[i] + hsum[m]; }
 	}
+	return f;
 }
 
-/* n samples of one channel; replaced by assembler where it matters */
-static void aud_render(struct audch *c, s8 *d, int n, u32 step)
+static __inline__ s32 clip8(s32 v) { return v > 127 ? 127 : v < -128 ? -128 : v; }
+static __inline__ void shift(struct audch *c)
 {
-	s32 left = c->left; u32 per = c->period; s32 out = c->out;
-	if (!per) {
-		u32 w = (u8)out * 0x01010101u;
-		while (((unsigned long)d & 3) && n) { *d++ = out; n--; }
-		for (; n >= 4; n -= 4, d += 4) *(u32 *)d = w;
-		while (n--) *d++ = out;
-		return;
-	}
-	while (n--) {
-		left -= step;
-		while (left <= 0) {
-			u32 in = par12[c->lfsr & c->taps] ^ 1;
-			c->lfsr = ((c->lfsr << 1) & 0xffe) | in;
-			if (c->ctl & 0x20) {
-				out += in ? c->vol : -c->vol;
-				if (out > 127) out = 127; else if (out < -128) out = -128;
-			} else { out = in ? c->vol : -c->vol; if (out > 127) out = 127; }
-			left += per;
+	u32 in = par12[c->lfsr & c->taps] ^ 1; s32 v = in ? c->vol : -c->vol;
+	c->lfsr = ((c->lfsr << 1) & 0xffe) | in;
+	if (c->ctl & 0x20) v += c->out;
+	c->out = clip8(v);
+}
+
+/* a level that lasts until e */
+static __inline__ s8 *level(struct audch *c, s8 *b, u32 e)
+{
+	u32 st = L.aud_step, d = e - c->t; s32 out = c->out;
+	if (d < st) { c->acc += out * (s32)(e - c->now); c->now = e; return b; }
+	c->acc += out * (s32)(c->t + st - c->now);
+	if (b) *b++ = (s32)(c->acc * (s32)L.aud_inv + 524288) >> 20;
+	c->pos++; c->t += st; d -= st;
+	if (d >= 4 * st) {
+		int n = d / st; c->t += n * st; d -= n * st; c->pos += n;
+		if (b) { u32 w = (u8)out * 0x01010101u; while (((unsigned long)b & 3) && n) { *b++ = out; n--; } for (; n >= 4; n -= 4, b += 4) *(u32 *)b = w; while (n--) *b++ = out; }
+	} else while (d >= st) { d -= st; c->t += st; c->pos++; if (b) *b++ = out; }
+	c->acc = out * (s32)d; c->now = e;
+	return b;
+}
+
+/* a channel up to time t */
+static void aud_run(struct audch *c, u32 t)
+{
+	s8 *b = 0;
+	if (c->pos < L.aud_max - 1 && c->pos + (int)((t - c->t) / L.aud_step) < L.aud_max) b = L.aud_buf[c - L.ch] + c->pos;
+	if (c->run == 3) {              /* the average of each bunch of shifts */
+		struct fast *f = 0; int n = (t - c->next) / c->per + 1;
+		if ((s32)(t - c->next) < 0) { level(c, b, t); return; }
+		if (n >= 32) f = fast_table(c->taps);
+		if (f) for (; n >= 16; n -= 16) {
+			s32 s = f->sum[c->lfsr] * c->vol, old = c->out; int last;
+			c->lfsr = f->to[c->lfsr]; c->next += 16 * c->per;
+			if (c->ctl & 0x20) { last = clip8(old + s); c->out = (old + last) >> 1; } else { last = c->lfsr & 1 ? c->vol : clip8(-c->vol); c->out = s >> 4; }
+			b = level(c, b, c->next - c->per); c->out = last;
 		}
-		*d++ = out;
+		else if (n > 4096) { c->next += (n - 4096) * c->per; n = 4096; }
+		for (; n > 0; n--) { b = level(c, b, c->next); shift(c); c->next += c->per; }
+	} else if (c->run) {
+		u32 per = c->per;
+		while ((s32)(t - c->next) >= 0) {
+			b = level(c, b, c->next); shift(c); c->misc |= 8;
+			if (c->run == 2) { c->run = 0; c->cnt = 0; break; }
+			c->next += per;
+		}
 	}
-	c->left = left; c->out = out;
+	level(c, b, t);
 }
 
-/* Each channel is brought up to date by itself: programs that play samples
- * write to one of them thousands of times per second. */
-static void aud_chan(struct audch *c, u32 t)
+/* where the counter is at time t */
+static int aud_count(struct audch *c, u32 t)
 {
-	u32 st = L.aud_step, d = t - c->t; int n; s8 *b;
-	if ((s32)d < (s32)st) return;
-	if (d < 4 * st) { n = 1; d -= st; while (d >= st) { d -= st; n++; } c->t = t - d; }
-	else { n = d / st; c->t += n * st; }
-	if (n > L.aud_max - c->pos) n = L.aud_max - c->pos;
-	if (n <= 0) return;
-	b = L.aud_buf[c - L.ch] + c->pos; c->pos += n;
-	if (!c->period && n < 4) { int v = c->out; do *b++ = v; while (--n); return; }
-#ifdef BENCH
-	{ unsigned long a = bench_tick();
-#endif
-	aud_render(c, b, n, st);
-#ifdef BENCH
-	bench_aud(a); }
-#endif
+	u32 d;
+	if (!c->run) return c->cnt;
+	d = c->next - t; if ((s32)d <= 0) return 0;
+	d = (d - 1) / c->unit; return d > 255 ? 255 : d;
+}
+
+/* From a write that changes the clocks, with everything up to time t. from: the first
+ * channel that it changes; those linked to it follow */
+static void aud_clock(int from, u32 t)
+{
+	int i; u32 sp, sn;
+	for (i = from; i < 4; i++) {
+		struct audch *c = &L.ch[i]; int s = c->ctl & 7, cnt = aud_count(c, t); u32 unit, first;
+		if (i > from && s != 7) break;
+		c->cnt = cnt; c->run = 0;
+		if (!(c->ctl & 8) || (!(c->ctl & 0x50) && (c->misc & 8))) continue;
+		if (s < 7) { unit = 16 << s; first = (t | (unit - 1)) + 1; }
+		else if (!i) { timer_sync(7, t); sn = tnext(7, t, &sp); if (sp >= FAR_AWAY >> 8) continue; unit = sp; first = t + sn; }
+		else { struct audch *q = c - 1; if (q->run != 1 && q->run != 3) continue; unit = q->per; first = q->next; }
+		c->unit = unit; c->next = first + cnt * unit;
+		if (c->ctl & 0x10) { c->per = (c->bk + 1) * unit; c->run = c->per < FAST ? 3 : 1; }
+		else { c->per = unit; c->run = c->ctl & 0x40 ? unit < FAST ? 3 : 1 : 2; }
+	}
 }
 
 static void aud_sync(u32 t)
 {
 	int i;
-	for (i = 0; i < 4; i++) aud_chan(&L.ch[i], t);
+	for (i = 0; i < 4; i++) aud_run(&L.ch[i], t);
 	L.aud_pos = L.ch[0].pos;
 }
 void lynx_audio_sync(void) { aud_sync(L.T); }
 
+/* The low-pass filter that the console has between Mikey and the speaker, a resistor
+ * and a capacitor, at about 4 kHz: without it everything sounds too sharp. For the
+ * samples of a frame, from the front end */
+void lynx_audio_filter(int from, int n)
+{
+	int i, k;
+	for (i = 0; i < 4; i++) {
+		s8 *b = L.aud_buf[i] + from; s32 y = L.ch[i].low;
+		for (k = n; k > 0; k--) { y += (((*b << 8) - y) * 175) >> 8; *b++ = (y + 128) >> 8 > 127 ? 127 : (y + 128) >> 8; }
+		L.ch[i].low = y;
+	}
+}
+
 static void aud_write(int a, u8 v)
 {
-	struct audch *c;
+	struct audch *c; u32 t = now(); int i;
 	if (a >= 0x40) {
-		aud_sync(now());
+		aud_sync(t);
 		if (a == 0x50) L.mstereo = v; else if (a == 0x44) L.mpan = v; else if (a < 0x44) L.atten[a & 3] = v;
 		return;
 	}
-	c = &L.ch[(a >> 3) & 3]; a &= 7;
-	if (a == 4 || a == 5) aud_sync(now()); else aud_chan(c, now());        /* those clock other channels too */
+	i = (a >> 3) & 3; c = &L.ch[i]; a &= 7;
+	if (a >= 4) aud_sync(t); else aud_run(c, t);    /* those clock other channels too */
 	switch (a) {
 	case 0: c->vol = v; break;
 	case 1: c->fb = v; break;
 	case 2: c->out = v; return;
-	case 3: c->lfsr = (c->lfsr & 0xf00) | v; break;
-	case 4: c->bk = v; aud_period(); break;
-	case 5: c->ctl = v; aud_period(); break;
-	case 6: c->cnt = v; break;
-	case 7: c->misc = v; c->lfsr = (c->lfsr & 0xff) | ((v & 0xf0) << 4); break;
+	case 3: c->lfsr = (c->lfsr & 0xf00) | v; return;
+	case 4: c->bk = v; if (c->run) aud_clock(i, t); return;         /* the count goes on */
+	case 5: c->ctl = v; if (v & 0x40) c->misc &= ~8; aud_clock(i, t); break;
+	case 6: c->run = 0; c->cnt = v; aud_clock(i, t); return;
+	case 7:
+		if ((v & 2) && !(c->misc & 2)) { if (aud_count(c, t)) { c->cnt = aud_count(c, t) - 1; c->run = 0; } else { shift(c); c->cnt = c->ctl & 0x10 ? c->bk : 0; c->run = 0; } }
+		c->misc = v & 8; c->lfsr = (c->lfsr & 0xff) | ((v & 0xf0) << 4);
+		if (!c->run) aud_clock(i, t);
+		return;
 	}
 	c->taps = (c->fb & 0x3f) | ((c->fb & 0xc0) << 4) | (c->ctl & 0x80);
 }
 
 static u8 aud_read(int a)
 {
-	struct audch *c;
-	aud_sync(now());
+	struct audch *c; u32 t = now();
 	if (a >= 0x40) return a == 0x50 ? L.mstereo : a == 0x44 ? L.mpan : a < 0x44 ? L.atten[a & 3] : 0xff;
-	c = &L.ch[(a >> 3) & 3];
+	c = &L.ch[(a >> 3) & 3]; aud_run(c, t);
 	switch (a & 7) {
 	case 0: return c->vol;
 	case 1: return c->fb;
@@ -297,8 +359,8 @@ static u8 aud_read(int a)
 	case 3: return c->lfsr;
 	case 4: return c->bk;
 	case 5: return c->ctl;
-	case 6: return c->cnt;
-	default: return (c->misc & 0x0f) | ((c->lfsr >> 4) & 0xf0);
+	case 6: return aud_count(c, t);
+	default: return (c->misc & 8) | ((c->lfsr >> 4) & 0xf0);
 	}
 }
 
@@ -502,7 +564,7 @@ static int mikey_read(int a)
 	case 0x80: case 0x81: return L.irqf; /* up to date: whatever sets it is an event */
 	case 0x84: case 0x85: return 0;
 	case 0x86: return 0x80;
-	case 0x88: return 1;
+	case 0x88: return 2;    /* Lynx II: with 1, games don't use its volume and stereo registers */
 	case 0x8b: {
 		u8 r = 0; u32 since = now() - L.frame_t;
 		r |= (L.iodir & 1) ? L.iodat & 1 : 1;
@@ -534,7 +596,7 @@ static void mikey_write(int a, u8 v)
 		case 2: p->cur = v; break;
 		case 3: p->done = v & 8; break;
 		}
-		if ((a >> 2) == 7 && (a & 3) < 2) { L.T = t; aud_sync(t); aud_period(); }
+		if ((a >> 2) == 7 && (a & 3) < 2) { aud_sync(t); aud_clock(0, t); }
 		schedule();
 		return;
 	}
@@ -655,7 +717,7 @@ void lynx_reset(void)
 	L.serctl = L.rx_ready = L.tx_busy = L.rx_over = 0;
 	L.shifter = L.strobe = L.addrdata = L.iodir = L.iodat = 0; L.counter = 0;
 	memset(L.ch, 0, sizeof L.ch); L.mstereo = 0; L.mpan = 0;
-	for (i = 0; i < 4; i++) L.atten[i] = 0xff;
+	for (i = 0; i < 4; i++) L.atten[i] = 0;
 	memset(&L.cpu, 0, sizeof L.cpu);
 	mapctl(0);
 	memcpy(L.ram + 0x1fe00, L.rom, 512);
@@ -697,7 +759,7 @@ int lynx_init(const u8 *rom512, const u8 *lnx, u32 size, int rate, int maxsample
 	memcpy(L.cart, lnx, size < L.cartsize ? size : L.cartsize);
 	L.bank1 = L.cart + (L.mask0 ? L.mask0 + 1 : 0);
 	L.ram = (u8 *)(((unsigned long)membase + 255) & ~255ul);
-	L.aud_step = TICKS_PER_SEC / rate; L.aud_max = maxsamples;
+	L.aud_step = TICKS_PER_SEC / rate; L.aud_inv = ((1 << 20) + L.aud_step / 2) / L.aud_step; L.aud_max = maxsamples;
 	for (i = 0; i < 4; i++) if (!(L.aud_buf[i] = malloc(maxsamples + 4))) return 0;
 	lynx_reset();
 	return 1;

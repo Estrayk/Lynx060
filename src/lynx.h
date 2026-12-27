@@ -29,13 +29,16 @@ struct timer {
 };
 
 struct audch {
-	s32 left;               /* ticks until the next shift */
-	u32 period;             /* ticks per shift, 0 = not running */
+	u32 t;                  /* the sample being made starts here */
+	u32 now;                /* and it is done up to here */
+	u32 next, per, unit;    /* the next shift, ticks from one to another, ticks of each count */
+	s32 acc;                /* level * ticks, of the sample being made */
+	int pos;                /* where the next sample goes */
 	u16 lfsr, taps;
 	s8 vol, out;
+	u8 run;                 /* 0 stopped, 1 running, 2 once, 3 too fast to follow */
 	u8 fb, ctl, bk, cnt, misc;
-	u8 pad;
-	u32 t; int pos;         /* time and place up to which it has samples */
+	s16 low;                /* the output filter: level * 256 */
 };
 
 struct pallog { u8 line, reg, val, pad; };
@@ -87,7 +90,7 @@ struct lynx {
 	u32 cartsize;
 	/* audio */
 	struct audch ch[4]; u8 atten[4], mpan, mstereo;
-	u32 aud_step;           /* ticks per sample */
+	u32 aud_step, aud_inv;  /* ticks per sample, 2^20 / that */
 	s8 *aud_buf[4]; int aud_pos, aud_max;
 	struct eeprom {         /* of the cartridge, 93C46 to 93C86 */
 		u8 type;        /* bits 0-2: 1-5, 0 none; bit 7: bytes instead of words */
@@ -117,6 +120,7 @@ int  gd_read(u32 t);
 extern const u8 *(*lynx_file)(const char *name, u32 *size);
 void lynx_frame(void);          /* runs until the end of a Lynx frame */
 void lynx_audio_sync(void);     /* samples up to now */
+void lynx_audio_filter(int from, int n);        /* the filter of the console */
 
 
 

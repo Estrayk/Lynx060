@@ -39,7 +39,7 @@
 #include "games.h"
 #include "shots.h"
 
-#define VERSION "1.3"
+#define VERSION "1.4"
 const char ver[] = "$VER: Lynx060 " VERSION " (27.12.2026)";
 unsigned long __stack = 65536;
 
@@ -869,6 +869,7 @@ static int run_game(const char *path, ULONG limit)
 	clockrate = (GfxBase->DisplayFlags & PAL) ? 3546895 : 3579545;
 	if (!lynx_init(rom, game, b, cfg.sound == S_AHI ? AHIRATE : clockrate / PERIOD, 4096)) { fail("Not a Lynx game, or no memory."); goto out; }
 	L.aud_step = cfg.sound == S_AHI ? TICKS_PER_SEC / AHIRATE : (u32)((TICKS_PER_SEC / 100) * PERIOD / (clockrate / 100));
+	L.aud_inv = ((1 << 20) + L.aud_step / 2) / L.aud_step;
 	upright = rotation(game, b); playing = path; load_eeprom(path); sd_start();
 	free(game); game = 0;
 	if (cfg.sound && !open_audio()) {       /* the show goes on */
@@ -891,7 +892,7 @@ static int run_game(const char *path, ULONG limit)
 		busyt += tick() - x;
 		if (L.ee.changed) { L.ee.changed = 0; tosave = 60; }            /* a second after the last change */
 		else if (tosave && !--tosave) save_eeprom();
-		if (audio && !speed && !arg[A_FAST]) { if (audio == S_AHI) play_ahi(); else play(); }
+		if (audio && !speed && !arg[A_FAST]) { lynx_audio_filter(0, L.aud_pos); if (audio == S_AHI) play_ahi(); else play(); }
 		else if (!audio && !speed && !arg[A_FAST]) {
 			static ULONG due, last; ULONG now_ = tick(), step = ((ULONG)L.T - last) / 16 * (efreq / 100) / (TICKS_PER_SEC / 1600);  /* time of the Lynx */
 			last = L.T; if (step > efreq / 10) step = efreq / 60;
