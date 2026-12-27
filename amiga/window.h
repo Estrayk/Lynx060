@@ -4,8 +4,13 @@
 #include "../src/lynx.h"
 
 /* Opens a window for w x h Lynx pixels, `scale' times as big, smaller if the
- * screen has no room. overlay: let the graphics card scale it, if it can. */
-struct Window *ww_open(int w, int h, int scale, int overlay, ULONG idcmp, const char *title);
+ * screen has no room. WW_OVERLAY: let the graphics card scale it, if it can.
+ * WW_CONSOLE: twice as big, in the picture of a Lynx, if there is room for it. turn:
+ * 1 or 2 for a console held upright. */
+enum { WW_PLAIN, WW_OVERLAY, WW_CONSOLE };
+struct Window *ww_open(int w, int h, int scale, int how, int turn, ULONG idcmp, const char *title);
+/* after IDCMP_MOUSEBUTTONS; returns 1: the console was switched off */
+int  ww_button(int code, int x, int y, ULONG secs, ULONG mics);
 void ww_close(void);
 /* A frame. Returns 0: no drawing now, 1: go on, 2: go on, and draw it all. */
 int  ww_begin(void);

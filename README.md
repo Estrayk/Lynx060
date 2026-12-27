@@ -10,6 +10,8 @@ An Atari Lynx emulator for the Amiga, written for the 68060.
 * A window on the Workbench too, on screens of any depth (8, 15, 16, 24 or 32
   bits, or bitplanes), from 1x to 8x. If the card can scale by itself (P96
   PIP), the window can have any size at almost no cost, and keeps its shape.
+* Or inside the picture of a Lynx, `CONSOLE`: `amiga/mkconsole.py` makes
+  `Lynx060.console` from `amiga/console.png`, by Estrayk.
 * Sound: each of the four Lynx channels has its own Paula channel; or AHI, 16 bit
   with the stereo and panning of the Lynx II (Paula's voices have a fixed side).
 * Palette changes down the screen, on graphics cards and on AGA (8 bitplanes).
@@ -36,7 +38,7 @@ keeps the drawer, the game and the options. Shift-clicking a game starts it
 right away. From the
 Shell:
 
-    Lynx060 [FILE] [BOOT rom] [AGA|RTG|WINDOW|OVERLAY] [SCALE n]
+    Lynx060 [FILE] [BOOT rom] [AGA|RTG|WINDOW|OVERLAY|CONSOLE] [SCALE n]
             [PAL|NTSC] [NOCOPPER] [NOSOUND|PAULA|AHI]
             [ROTATE auto|none|left|right] [FRAMES n] [FAST]
 

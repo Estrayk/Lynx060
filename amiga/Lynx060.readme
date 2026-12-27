@@ -92,6 +92,8 @@ Screen        Automatic: RTG if there is a P96 mode for it, or else AGA.
               Window (card scaled): scaled by the graphics card. Drag the
               corner to make it bigger or smaller; it keeps its shape.
               If the card can't do it, the other window opens.
+              Console: on the Workbench, inside the picture of a Lynx.
+              See "Console" below.
 Window size   1x, 2x, 3x, 4x, 6x or 8x, less if it doesn't fit.
 AGA mode      PAL or NTSC.
 Turn screen   Automatic: turns the games that need it.
@@ -132,8 +134,8 @@ F9    full speed on and off
 Shell
 -----
 
-Lynx060 [FILE] <game> [BOOT <rom>] [RTG | AGA | WINDOW | OVERLAY]
-        [SCALE <n>] [PAL | NTSC] [NOCOPPER]
+Lynx060 [FILE] <game> [BOOT <rom>] [RTG | AGA | WINDOW | OVERLAY |
+        CONSOLE] [SCALE <n>] [PAL | NTSC] [NOCOPPER]
         [NOSOUND | PAULA | AHI] [ROTATE <how>] [FRAMES <n>] [FAST]
 
 FILE          The game. Without it the window opens.
@@ -142,6 +144,7 @@ RTG           Full screen on the graphics card.
 AGA           Full screen on AGA.
 WINDOW        Window on the default public screen.
 OVERLAY       The same, scaled by the graphics card.
+CONSOLE       The same, inside the picture of a Lynx.
 SCALE         Size of the window: 1, 2, 3, 4, 6 or 8. With RTG, 3 or more
               asks for a bigger mode even if the card has 320 x 240.
 PAL, NTSC     AGA mode.
@@ -161,6 +164,25 @@ Examples:
   Stack 65536
   Lynx060 Games/Toki.lnx AGA
   Lynx060 "Games/California Games.lnx" WINDOW SCALE 4 AHI
+
+
+Console
+-------
+
+The game is in the screen of a Lynx, at twice its size, in a window without
+borders. It needs a graphics card, the file Lynx060.console next to the
+program and a Workbench of 979 x 473 or more: 1024 x 768 is enough. Games
+that are played upright turn the console too, and need 979 lines: 1280 x
+1024. If there is no room, the normal window opens.
+
+Drag the console    moves it
+Click               brings it to the front
+Double click        sends it to the back
+Click on OFF        leaves the game, like Esc
+
+AmigaOS 3 has no windows with a shape: the corners show a copy of what was
+behind when the game started or the console was moved. If something changes
+there, move the console a little and they are right again.
 
 
 Stereo
@@ -251,6 +273,8 @@ History
 -------
 
 1.4
+- New screen "Console": the game on the Workbench, inside the picture of a
+  Lynx.
 - Sound, compared game by game with the behaviour of the console:
   - The filter of the console's output is there now: the sound was too
     sharp.

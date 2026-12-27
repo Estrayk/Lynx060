@@ -61,7 +61,8 @@ void vid_map(const u8 *src, u8 *lo, u8 *hi, const u8 *maps);
 
 /* ---- settings ------------------------------------------------------------ */
 
-enum { D_AUTO, D_RTG, D_AGA, D_WINDOW, D_OVERLAY };
+enum { D_AUTO, D_RTG, D_AGA, D_WINDOW, D_OVERLAY, D_CONSOLE };
+#define HASWINDOW(d) ((d) >= D_WINDOW)
 enum { R_AUTO, R_NO, R_LEFT, R_RIGHT };
 static const UBYTE sizes[] = { 1, 2, 3, 4, 6, 8 };        /* of the window */
 static struct { int display, copper, ntsc, rotate, sound, size; char game[400], drawer[256]; } cfg = { D_AUTO, 1, 0, R_AUTO, 1, 1, "" };
@@ -80,7 +81,7 @@ static void load_prefs(void)
 	while (FGets(f, (STRPTR)l, sizeof l - 1)) {
 		char *v = strchr(l, '='); if (!v) continue;
 		*v++ = 0; v[strcspn(v, "\n")] = 0; n = atoi(v);
-		if (!strcmp(l, "DISPLAY")) cfg.display = n >= 0 && n <= D_OVERLAY ? n : D_AUTO;
+		if (!strcmp(l, "DISPLAY")) cfg.display = n >= 0 && n <= D_CONSOLE ? n : D_AUTO;
 		else if (!strcmp(l, "NTSC")) cfg.ntsc = n & 1; else if (!strcmp(l, "ROTATE")) cfg.rotate = n & 3;
 		else if (!strcmp(l, "SOUND")) cfg.sound = n % 3; else if (!strcmp(l, "SCALE")) set_size(n);
 		else if (!strcmp(l, "GAME")) strncpy(cfg.game, v, sizeof cfg.game - 1);
@@ -98,8 +99,8 @@ static int save_prefs(void)
 	Close(f); return 1;
 }
 
-enum { A_FILE, A_BOOT, A_AGA, A_RTG, A_WINDOW, A_OVERLAY, A_SCALE, A_PAL, A_NTSC, A_NOCOPPER, A_NOSOUND, A_PAULA, A_AHI, A_ROTATE, A_FRAMES, A_FAST, A_COUNT };
-#define TEMPLATE "FILE,BOOT/K,AGA/S,RTG/S,WINDOW/S,OVERLAY/S,SCALE/K/N,PAL/S,NTSC/S,NOCOPPER/S,NOSOUND/S,PAULA/S,AHI/S,ROTATE/K,FRAMES/K/N,FAST/S"
+enum { A_FILE, A_BOOT, A_AGA, A_RTG, A_WINDOW, A_OVERLAY, A_CONSOLE, A_SCALE, A_PAL, A_NTSC, A_NOCOPPER, A_NOSOUND, A_PAULA, A_AHI, A_ROTATE, A_FRAMES, A_FAST, A_COUNT };
+#define TEMPLATE "FILE,BOOT/K,AGA/S,RTG/S,WINDOW/S,OVERLAY/S,CONSOLE/S,SCALE/K/N,PAL/S,NTSC/S,NOCOPPER/S,NOSOUND/S,PAULA/S,AHI/S,ROTATE/K,FRAMES/K/N,FAST/S"
 static LONG arg[A_COUNT];
 
 static struct timerequest treq;
@@ -286,7 +287,7 @@ static int open_window(void)
 	static char title[80];
 	P96Base = OpenLibrary((STRPTR)"Picasso96API.library", 2);
 	sprintf(title, "Lynx060 - %.60s", (char *)FilePart((STRPTR)playing));
-	win = ww_open(upright ? SCRH : SCRW, upright ? SCRW : SCRH, sizes[cfg.size], cfg.display == D_OVERLAY, WINDOWIDCMP | IDCMP_CLOSEWINDOW, title);
+	win = ww_open(upright ? SCRH : SCRW, upright ? SCRW : SCRH, sizes[cfg.size], cfg.display == D_OVERLAY ? WW_OVERLAY : cfg.display == D_CONSOLE ? WW_CONSOLE : WW_PLAIN, upright, WINDOWIDCMP | IDCMP_CLOSEWINDOW, title);
 	return windowed = win != 0;
 }
 
@@ -307,7 +308,7 @@ static int open_display(void)
 {
 	int i;
 	rtg = copper = 0; repaint = 1; npens = 16; memset(penof, 0, sizeof penof); memset(hiclean, 1, sizeof hiclean); memset(turned, 0, sizeof turned);
-	if (cfg.display == D_WINDOW || cfg.display == D_OVERLAY) return open_window();
+	if (HASWINDOW(cfg.display)) return open_window();
 	if (cfg.display == D_AGA || !open_rtg()) {
 		if (P96Base) { CloseLibrary(P96Base); P96Base = 0; }
 		if (cfg.display == D_RTG || !open_aga()) return 0;
@@ -724,11 +725,12 @@ static void input(void)
 {
 	struct IntuiMessage *m; u8 j; int k;
 	while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
-		ULONG cl = m->Class; int c = m->Code;
+		ULONG cl = m->Class, secs = m->Seconds, mics = m->Micros; int c = m->Code, x = m->MouseX, y = m->MouseY;
 		ReplyMsg((struct Message *)m);
 		if (cl == IDCMP_RAWKEY) key(c & 0x7f, !(c & 0x80));
 		else if (cl == IDCMP_CLOSEWINDOW) quit = 1;
 		else if (cl == IDCMP_REFRESHWINDOW) ww_refresh();
+		else if (cl == IDCMP_MOUSEBUTTONS) { if (ww_button(c, x, y, secs, mics)) quit = 1; }
 		else if (cl == IDCMP_INACTIVEWINDOW) { paused = !windowed; keys = 0; memset(held, 0, sizeof held); }
 		else if (cl == IDCMP_ACTIVEWINDOW) { paused = 0; if (!windowed) repaint = 1; }
 	}
@@ -943,6 +945,7 @@ static void default_drawer(void)
 
 enum { G_DRAWER = 1, G_ASK, G_LIST, G_COUNT, G_DISPLAY, G_SIZE, G_MODE, G_ROTATE, G_SOUND, G_PLAY, G_SAVE, G_QUIT };
 
+#define NOSIZE(d) (!HASWINDOW(d) || (d) == D_CONSOLE)
 #define NOAGA(d) ((d) != D_AUTO && (d) != D_AGA)
 
 /* The window: the games of a drawer on the left, how to play them on the
@@ -950,7 +953,7 @@ enum { G_DRAWER = 1, G_ASK, G_LIST, G_COUNT, G_DISPLAY, G_SIZE, G_MODE, G_ROTATE
 static int options(void)
 {
 	static const char *mode[] = { "PAL", "NTSC", 0 };
-	static const char *disp[] = { "Automatic", "RTG (P96)", "AGA", "Window", "Window (card scaled)", 0 };
+	static const char *disp[] = { "Automatic", "RTG (P96)", "AGA", "Window", "Window (card scaled)", "Console", 0 };
 	static const char *snd[] = { "Off", "Paula", "AHI", 0 };
 	static const char *size[] = { "1x", "2x", "3x", "4x", "6x", "8x", 0 };
 	static const char *rot[] = { "Automatic", "Never", "Left", "Right", 0 };
@@ -980,7 +983,7 @@ static int options(void)
 	y += rh + 3 + gap; top = y;
 	x += left + 8 + lw;
 	ADD(CYCLE_KIND, G_DISPLAY, "Screen", x, bw, GTCY_Labels, (ULONG)disp, GTCY_Active, cfg.display); y += rh + gap;
-	gsize = ADD(CYCLE_KIND, G_SIZE, "Window size", x, bw, GTCY_Labels, (ULONG)size, GTCY_Active, cfg.size, GA_Disabled, cfg.display < D_WINDOW); y += rh + gap;
+	gsize = ADD(CYCLE_KIND, G_SIZE, "Window size", x, bw, GTCY_Labels, (ULONG)size, GTCY_Active, cfg.size, GA_Disabled, NOSIZE(cfg.display)); y += rh + gap;
 	gmode = ADD(CYCLE_KIND, G_MODE, "AGA mode", x, bw, GTCY_Labels, (ULONG)mode, GTCY_Active, cfg.ntsc, GA_Disabled, NOAGA(cfg.display)); y += rh + gap;
 	ADD(CYCLE_KIND, G_ROTATE, "Turn screen", x, bw, GTCY_Labels, (ULONG)rot, GTCY_Active, cfg.rotate); y += rh + gap;
 	ADD(CYCLE_KIND, G_SOUND, "Sound", x, bw, GTCY_Labels, (ULONG)snd, GTCY_Active, cfg.sound); y += rh + 2 * gap;
@@ -1038,7 +1041,7 @@ static int options(void)
 			case G_DRAWER: strncpy(cfg.drawer, (char *)((struct StringInfo *)str->SpecialInfo)->Buffer, sizeof cfg.drawer - 1); scan = 1; break;
 			case G_ASK: scan = ask_drawer(w); break;
 			case G_DISPLAY: cfg.display = c;
-				GT_SetGadgetAttrs(gsize, w, NULL, GA_Disabled, c < D_WINDOW, TAG_DONE);
+				GT_SetGadgetAttrs(gsize, w, NULL, GA_Disabled, NOSIZE(c), TAG_DONE);
 				GT_SetGadgetAttrs(gmode, w, NULL, GA_Disabled, NOAGA(c), TAG_DONE); break;
 			case G_SIZE: cfg.size = c; break;
 			case G_MODE: cfg.ntsc = c; break;
@@ -1084,6 +1087,7 @@ int main(int argc, char **argv)
 	if (arg[A_RTG]) cfg.display = D_RTG;
 	if (arg[A_WINDOW]) cfg.display = D_WINDOW;
 	if (arg[A_OVERLAY]) cfg.display = D_OVERLAY;
+	if (arg[A_CONSOLE]) cfg.display = D_CONSOLE;
 	if (arg[A_SCALE]) set_size(*(LONG *)arg[A_SCALE]);
 	if (arg[A_PAL]) cfg.ntsc = 0;
 	if (arg[A_NTSC]) cfg.ntsc = 1;
