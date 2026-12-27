@@ -2,11 +2,11 @@ Short:        Atari Lynx emulator, 68060, RTG and AGA
 Author:       Estrayk
 Uploader:     estrayk33@gmail.com
 Type:         misc/emu
-Version:      1.1
+Version:      1.2
 Architecture: m68k-amigaos >= 3.1.0
 Requires:     68060, AGA or P96, Lynx boot ROM (not included)
 
-Lynx060 1.1
+Lynx060 1.2
 ===========
 
 Lynx060 is an Atari Lynx emulator written from scratch for the Amiga and
@@ -79,7 +79,9 @@ Drawer        Where the games are. Type it, or press "..." to choose it.
               The drawers inside are searched too.
 List          Double-click a game to play it.
 Screen        Automatic: RTG if there is a P96 mode for it, or else AGA.
-              RTG (P96): full screen on the graphics card.
+              RTG (P96): full screen on the graphics card, in 320 x 240.
+              If the card has no such mode, in 640 x 480 or more, with the
+              picture twice as big or more, in the middle.
               AGA: full screen on the AGA chipset.
               Window: on the Workbench, with sharp pixels.
               Window (card scaled): scaled by the graphics card. Drag the
@@ -135,7 +137,8 @@ RTG           Full screen on the graphics card.
 AGA           Full screen on AGA.
 WINDOW        Window on the default public screen.
 OVERLAY       The same, scaled by the graphics card.
-SCALE         Size of the window: 1, 2, 3, 4, 6 or 8.
+SCALE         Size of the window: 1, 2, 3, 4, 6 or 8. With RTG, 3 or more
+              asks for 640 x 480 even if the card has 320 x 240.
 PAL, NTSC     AGA mode.
 NOCOPPER      On AGA the copper repeats the lines, so only half as much
               has to be written to chip memory. This turns that off, in
@@ -239,6 +242,10 @@ Developed by Estrayk with the help of Claude (Anthropic).
 
 History
 -------
+
+1.2
+- Graphics cards without a mode of 320 x 240: the picture was small, in a
+  corner. Now it is scaled, in 640 x 480 or more, full screen.
 
 1.1
 - Demos and programs for the Lynx GameDrive cartridge (.lnx and .dat).

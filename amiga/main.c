@@ -39,8 +39,8 @@
 #include "games.h"
 #include "shots.h"
 
-#define VERSION "1.1"
-const char ver[] = "$VER: Lynx060 " VERSION " (25.12.2026)";
+#define VERSION "1.2"
+const char ver[] = "$VER: Lynx060 " VERSION " (27.12.2026)";
 unsigned long __stack = 65536;
 
 struct Library *P96Base, *LowLevelBase, *AslBase, *GadToolsBase;
@@ -124,18 +124,54 @@ static u32 turned[SCRW][13], shown[SCRW][13];
 static u32 tab[256], x3[256], hilo[32], pens4[16]; static u8 lastpal[32];
 static UBYTE *planes[8]; static int rowbytes;
 
+/* 320 x 240, or 640 x 480 for upright games, if there is such a mode. Many modern
+ * cards have nothing as small as 320 x 240: then the first mode where the picture
+ * fits twice as big (or more), in the middle of the screen */
+static int zoom, offset_x, offset_y;    /* zoom: 1 is 320 x 240 */
 static int open_rtg(void)
 {
-	ULONG id; int w = upright ? 640 : 320, h = upright ? 480 : 240;
+	static const UWORD size[][2] = { {320,240}, {640,480}, {800,600}, {1024,768}, {1280,1024}, {1920,1080} };
+	ULONG id, best = INVALID_ID; int i, z, mw, mh, w = 0, h = 0, bw = upright ? 640 : 320, bh = upright ? 480 : 240;
+	int first = upright || (arg[A_SCALE] && *(LONG *)arg[A_SCALE] > 2);
 	if (!(P96Base = OpenLibrary((STRPTR)"Picasso96API.library", 2))) return 0;
-	id = p96BestModeIDTags(P96BIDTAG_NominalWidth, w, P96BIDTAG_NominalHeight, h, P96BIDTAG_Depth, 8,
-		P96BIDTAG_FormatsAllowed, RGBFF_CLUT, TAG_DONE);
-	if (id == INVALID_ID) return 0;
-	scr = OpenScreenTags(NULL, SA_DisplayID, id, SA_Width, w, SA_Height, h, SA_Depth, 8,
+	zoom = 1;
+	for (i = first; i < (int)(sizeof size / sizeof size[0]); i++) {
+		id = p96BestModeIDTags(P96BIDTAG_NominalWidth, size[i][0], P96BIDTAG_NominalHeight, size[i][1], P96BIDTAG_Depth, 8,
+			P96BIDTAG_FormatsAllowed, RGBFF_CLUT, TAG_DONE);
+		if (id == INVALID_ID) continue;
+		mw = p96GetModeIDAttr(id, P96IDA_WIDTH); mh = p96GetModeIDAttr(id, P96IDA_HEIGHT);
+		if (i == first && (mw < 320 || mh < 200)) mw = size[i][0], mh = size[i][1];     /* it doesn't say: as asked */
+		if (mw < bw || mh < bh) continue;
+		z = mw / 320 < mh / 240 ? mw / 320 : mh / 240; if (z > 4) z = 4;
+		if (best == INVALID_ID) best = id, w = mw, h = mh;      /* if there is nothing better */
+		if (upright) break;
+		if (z > 1 || (!i && mw <= 400 && mh <= 300)) { best = id; w = mw; h = mh; zoom = z; break; }
+	}
+	if (best == INVALID_ID) return 0;
+	scr = OpenScreenTags(NULL, SA_DisplayID, best, SA_Width, w, SA_Height, h, SA_Depth, 8,
 		SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN, SA_Title, (ULONG)"Lynx060", TAG_DONE);
 	if (!scr) return 0;
 	if (!p96GetBitMapAttr(scr->RastPort.BitMap, P96BMA_ISP96)) { CloseScreen(scr); scr = 0; return 0; }
+	offset_x = (w - bw * zoom) / 2 & ~3; offset_y = (h - bh * zoom) / 2;
 	return rtg = 1;
+}
+
+/* n longs of a line, each pixel 2 * zoom times as wide and as high. pens: the 16
+ * colours of the line. The memory of the card is only written */
+static void zoom_line(const u8 *src, u8 *dst, int pitch, const u8 *pens, int n)
+{
+	int size = 2 * zoom, bytes = n * 4, i, k; static ULONG line[160 * 8 / 4]; u8 *o = (u8 *)line;
+	if (zoom == 2) {
+		u32 col[16], *a = (u32 *)dst, *b = (u32 *)(dst + pitch), *c = (u32 *)(dst + 2 * pitch), *d = (u32 *)(dst + 3 * pitch);
+		for (i = 0; i < 16; i++) col[i] = pens[i] * 0x01010101u;
+		while (bytes--) {
+			u32 v = *src++, l = col[v >> 4], r = col[v & 15];
+			*a++ = l; *a++ = r; *b++ = l; *b++ = r; *c++ = l; *c++ = r; *d++ = l; *d++ = r;
+		}
+		return;
+	}
+	for (i = 0; i < bytes; i++) { int l = pens[src[i] >> 4], r = pens[src[i] & 15]; for (k = 0; k < size; k++) *o++ = l; for (k = 0; k < size; k++) *o++ = r; }
+	for (k = 0; k < size; k++) { u32 *a = (u32 *)(dst + k * pitch); for (i = 0; i < bytes * size / 2; i++) *a++ = line[i]; }
 }
 
 /* BPL1MOD in the display instructions made by MakeVPort() */
@@ -395,6 +431,7 @@ static void show_window(void)
 static void show(void)
 {
 	static u32 lo[20], hi[20]; static u8 maps[64], linepens[SCRH][16];
+	static const u8 same[16] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
 	u8 *mem = 0; int pitch = 0, y, i, last = -1; LONG lock = 0; struct RenderInfo ri;
 	if (!(L.dispctl & 1)) return;
 	drawn++;
@@ -406,21 +443,22 @@ static void show(void)
 	if (rtg) {
 		lock = p96LockBitMap(scr->RastPort.BitMap, (UBYTE *)&ri, sizeof ri);
 		if (!lock) { lynx_cpu_view(); return; }
-		pitch = ri.BytesPerRow; mem = (u8 *)ri.Memory + (upright ? 0 : 18 * pitch);
+		pitch = ri.BytesPerRow; mem = (u8 *)ri.Memory + (offset_y + (upright ? 0 : 18 * zoom)) * pitch + offset_x;
 	}
 	if (upright) show_upright(mem, pitch);
 	else for (y = 0; y < SCRH; y++) {
 		const u8 *src = line_at(y); int n = split ? setof[y] : 0, own = split && !plain[n];
 		if (rtg) {
-			u8 *r = mem + 2 * y * pitch; int sp = vid_span((const u32 *)src, shadow[y], 20), f;
+			u8 *r = mem + 2 * zoom * y * pitch; int sp = vid_span((const u32 *)src, shadow[y], 20), f;
 			if (repaint) sp = 20;
 			if (own) { if (vid_diffn(sets[n].l, (u32 *)linepens[y], 4)) sp = 20; }
 			else if (!hiclean[y]) { sp = 20; memset(linepens[y], 0, 16); }
 			hiclean[y] = !own;
 			if (!sp) continue;
 			f = sp >> 16; sp &= 0xffff;     /* only the part that changed */
-			src += 4 * f; r += 16 * f;
+			src += 4 * f; r += 16 * zoom * f;
 			lines++;
+			if (zoom > 1) { zoom_line(src, r, pitch, own ? sets[n].b : same, sp); continue; }
 			if (!own) { vid_chunky(src, r, r + pitch, tab, sp); continue; }
 			if (n != last) { last = n; for (i = 0; i < 16; i++) { hilo[i] = sets[n].b[i] * 0x01010000u; hilo[16 + i] = sets[n].b[i] * 0x0101u; } }
 			vid_chunky16(src, r, r + pitch, hilo, sp);
@@ -827,7 +865,7 @@ static int run_game(const char *path, ULONG limit)
 		if (limit && n >= limit) break;
 	}
 	t = tick() - t0;
-	if (limit) printf("%lu frames, %lu ms (Lynx %lu ms), busy %lu%%, %lu drawn, %lu lines, %lu late, %s%s%s\n", n, t / (efreq / 1000), (ULONG)(L.T / 16000), busyt / (t / 100), drawn, lines, underruns, windowed ? ww_info() : rtg ? "RTG" : "AGA", copper ? " copper" : "", upright ? " upright" : "");
+	if (limit) printf("%lu frames, %lu ms (Lynx %lu ms), busy %lu%%, %lu drawn, %lu lines, %lu late, %s%s%s\n", n, t / (efreq / 1000), (ULONG)(L.T / 16000), busyt / (t / 100), drawn, lines, underruns, windowed ? ww_info() : !rtg ? "AGA" : zoom == 1 ? "RTG" : zoom == 2 ? "RTG 2x" : zoom == 3 ? "RTG 3x" : "RTG 4x", copper ? " copper" : "", upright ? " upright" : "");
 out:
 	if (tosave) save_eeprom();
 	close_audio();
