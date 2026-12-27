@@ -2,11 +2,11 @@ Short:        Atari Lynx emulator, 68060, RTG and AGA
 Author:       Estrayk
 Uploader:     estrayk33@gmail.com
 Type:         misc/emu
-Version:      1.2
+Version:      1.3
 Architecture: m68k-amigaos >= 3.1.0
 Requires:     68060, AGA or P96, Lynx boot ROM (not included)
 
-Lynx060 1.2
+Lynx060 1.3
 ===========
 
 Lynx060 is an Atari Lynx emulator written from scratch for the Amiga and
@@ -80,8 +80,10 @@ Drawer        Where the games are. Type it, or press "..." to choose it.
 List          Double-click a game to play it.
 Screen        Automatic: RTG if there is a P96 mode for it, or else AGA.
               RTG (P96): full screen on the graphics card, in 320 x 240.
-              If the card has no such mode, in 640 x 480 or more, with the
-              picture twice as big or more, in the middle.
+              If the card has no such mode, in a bigger one, with the
+              picture as big as it fits, in the middle. If your
+              Workbench is wide (16:9 or 16:10) it takes the same size,
+              so the monitor doesn't stretch the picture.
               AGA: full screen on the AGA chipset.
               Window: on the Workbench, with sharp pixels.
               Window (card scaled): scaled by the graphics card. Drag the
@@ -138,7 +140,7 @@ AGA           Full screen on AGA.
 WINDOW        Window on the default public screen.
 OVERLAY       The same, scaled by the graphics card.
 SCALE         Size of the window: 1, 2, 3, 4, 6 or 8. With RTG, 3 or more
-              asks for 640 x 480 even if the card has 320 x 240.
+              asks for a bigger mode even if the card has 320 x 240.
 PAL, NTSC     AGA mode.
 NOCOPPER      On AGA the copper repeats the lines, so only half as much
               has to be written to chip memory. This turns that off, in
@@ -242,6 +244,11 @@ Developed by Estrayk with the help of Claude (Anthropic).
 
 History
 -------
+
+1.3
+- Graphics cards without 320 x 240, with a wide monitor: the picture was
+  stretched. Now the screen is as wide as the Workbench.
+- Without 320 x 240, the picture is as big as it fits.
 
 1.2
 - Graphics cards without a mode of 320 x 240: the picture was small, in a
